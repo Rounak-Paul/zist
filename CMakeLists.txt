@@ -9,6 +9,11 @@ set(BUILD_SHARED_LIBS OFF)
 set(BUILD_TESTING OFF)
 add_subdirectory(vendors/causality EXCLUDE_FROM_ALL)
 
+if(WIN32)
+    # Causality is linked directly into Zist, so its API uses ordinary symbols.
+    target_compile_definitions(causality PUBLIC "CA_API=")
+endif()
+
 add_executable(zist src/main.c)
 set_target_properties(zist PROPERTIES
     C_STANDARD 17
@@ -18,9 +23,9 @@ set_target_properties(zist PROPERTIES
 )
 target_link_libraries(zist PRIVATE causality)
 
-if(WIN32)
-    target_compile_definitions(zist PRIVATE "CA_API=")
-endif()
 if(MSVC)
-    set_property(TARGET zist PROPERTY MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+    set_target_properties(zist PROPERTIES
+        MSVC_RUNTIME_LIBRARY MultiThreadedDLL
+        PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    )
 endif()

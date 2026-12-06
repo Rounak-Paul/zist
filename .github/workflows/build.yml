@@ -1,0 +1,59 @@
+name: Desktop build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            executable: bin/zist
+          - runner: windows-2025
+            executable: bin/zist.exe
+          - runner: ubuntu-24.04
+            executable: bin/zist
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Vulkan SDK
+        if: runner.os != 'Linux'
+        uses: jakoch/install-vulkan-sdk-action@37effcfa045411f8bfbbda26df2fd1b3bf3436fa # v1.6.0
+        with:
+          vulkan_version: 1.4.363.1
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools \
+            xorg-dev libwayland-dev wayland-protocols libxkbcommon-dev
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Verify the executable in bin
+        shell: bash
+        env:
+          ZIST_EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          shopt -s dotglob nullglob
+          files=(bin/*)
+          test "${#files[@]}" -eq 1
+          test -f "$ZIST_EXECUTABLE"

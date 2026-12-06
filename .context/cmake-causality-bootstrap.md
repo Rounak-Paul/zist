@@ -4,3 +4,4 @@
 - `vendors/causality` is a pinned Git submodule with nested dependencies. Initialize it recursively before configuring.
 - CMake builds one application with static vendored libraries and places it directly in `bin/` for every configuration. Causality uses the host Vulkan loader and driver at runtime.
 - The macOS Release build produced only `bin/zist`. Core Graphics confirmed a visible 960-point-wide native window. Link inspection confirmed Vulkan is the only non-system dynamic library.
+- Desktop targets are macOS, Windows, and Linux. `.github/workflows/build.yml` builds Release on all three and verifies a single file in `bin/`. Windows compiles Causality without DLL symbol attributes and keeps MSVC debug symbols in the build directory.
