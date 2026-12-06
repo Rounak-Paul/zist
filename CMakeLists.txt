@@ -15,8 +15,11 @@ if(WIN32)
     target_precompile_headers(causality PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/causality_win32.h")
 endif()
 if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-    set_property(SOURCE vendors/causality/causality/src/ui/motion_lists.c
-        TARGET_DIRECTORY causality APPEND PROPERTY COMPILE_OPTIONS /experimental:c11atomics)
+    set_source_files_properties(vendors/causality/causality/src/ui/motion_lists.c
+        TARGET_DIRECTORY causality PROPERTIES
+        COMPILE_OPTIONS /experimental:c11atomics
+        SKIP_PRECOMPILE_HEADERS ON
+    )
 endif()
 
 add_executable(zist src/main.c)
