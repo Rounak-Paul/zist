@@ -1,0 +1,203 @@
+#include "agent_discovery.h"
+#include "agent_internal.h"
+
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <wchar.h>
+
+typedef wchar_t PathChar;
+#define PATH_TEXT(value) L##value
+#define path_length wcslen
+#define path_find wcschr
+#define PATH_LIST_SEPARATOR L';'
+#define PATH_SEPARATOR L'\\'
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef char PathChar;
+#define PATH_TEXT(value) value
+#define path_length strlen
+#define path_find strchr
+#define PATH_LIST_SEPARATOR ':'
+#define PATH_SEPARATOR '/'
+#endif
+
+typedef struct {
+    const char *name;
+    const PathChar *command;
+    const Zist_AgentDriver *driver;
+} AgentProvider;
+
+static const AgentProvider providers[] = {
+    {"Codex", PATH_TEXT("codex"), &zist_codex_driver},
+    {"Claude Code", PATH_TEXT("claude"), &zist_claude_driver},
+};
+
+/** Check for an executable file at path, following normal OS link resolution. */
+static bool is_executable(const PathChar *path)
+{
+#ifdef _WIN32
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode) && access(path, X_OK) == 0;
+#endif
+}
+
+/** Check directory, a path slice of the given length, for a CLI command. */
+static char *find_command(const PathChar *directory, size_t length, const PathChar *command)
+{
+#ifdef _WIN32
+    static const PathChar extensions[][sizeof(L".exe") / sizeof(PathChar)] = {
+        L".exe", L".cmd", L".bat", L".com"
+    };
+    if (length >= 2 && directory[0] == L'"' && directory[length - 1] == L'"') {
+        ++directory;
+        length -= 2;
+    }
+    bool drive = length >= 3 && directory[1] == L':' &&
+                 (directory[2] == L'\\' || directory[2] == L'/');
+    bool unc = length >= 2 && ((directory[0] == L'\\' && directory[1] == L'\\') ||
+                              (directory[0] == L'/' && directory[1] == L'/'));
+    if (!drive && !unc) return NULL;
+    bool needs_separator = directory[length - 1] != L'\\' && directory[length - 1] != L'/';
+#else
+    static const PathChar extensions[][1] = {""};
+    if (length == 0 || directory[0] != '/') return NULL;
+    bool needs_separator = directory[length - 1] != '/';
+#endif
+
+    size_t command_offset = length + needs_separator;
+    size_t command_length = path_length(command);
+    size_t prefix_length = command_offset + command_length;
+    PathChar *candidate = malloc(prefix_length * sizeof(*candidate) + sizeof(extensions[0]));
+    if (!candidate) return NULL;
+
+    memcpy(candidate, directory, length * sizeof(*candidate));
+    if (needs_separator) candidate[length] = PATH_SEPARATOR;
+    memcpy(candidate + command_offset, command, command_length * sizeof(*candidate));
+
+    bool found = false;
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
+        memcpy(candidate + prefix_length, extensions[i], sizeof(extensions[i]));
+        if (is_executable(candidate)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        free(candidate);
+        return NULL;
+    }
+#ifdef _WIN32
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, candidate, -1, NULL, 0, NULL, NULL);
+    char *executable = bytes > 0 ? malloc((size_t)bytes) : NULL;
+    if (executable && !WideCharToMultiByte(CP_UTF8, 0, candidate, -1, executable, bytes, NULL, NULL)) {
+        free(executable);
+        executable = NULL;
+    }
+    free(candidate);
+    return executable;
+#else
+    return candidate;
+#endif
+}
+
+/** Search each absolute directory in a platform-delimited PATH list. */
+static char *search_path(const PathChar *path, const PathChar *command)
+{
+    while (path) {
+        const PathChar *end = path_find(path, PATH_LIST_SEPARATOR);
+        char *executable = find_command(path, end ? (size_t)(end - path) : path_length(path), command);
+        if (executable) return executable;
+        path = end ? end + 1 : NULL;
+    }
+    return NULL;
+}
+
+/** Check for command in the user's standard per-user installation directories. */
+static char *search_user_directories(const PathChar *command)
+{
+#ifdef _WIN32
+    static const struct {
+        const wchar_t *variable;
+        const wchar_t *directory;
+    } locations[] = {
+        {L"USERPROFILE", L"\\.local\\bin"},
+        {L"LOCALAPPDATA", L"\\Microsoft\\WinGet\\Links"},
+        {L"APPDATA", L"\\npm"},
+    };
+    for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); ++i) {
+        DWORD size = GetEnvironmentVariableW(locations[i].variable, NULL, 0);
+        if (!size) continue;
+        size_t suffix_length = wcslen(locations[i].directory);
+        wchar_t *directory = malloc(((size_t)size + suffix_length) * sizeof(*directory));
+        if (!directory) return NULL;
+        DWORD length = GetEnvironmentVariableW(locations[i].variable, directory, size);
+        char *executable = NULL;
+        if (length && length < size) {
+            memcpy(directory + length, locations[i].directory, suffix_length * sizeof(*directory));
+            executable = find_command(directory, length + suffix_length, command);
+        }
+        free(directory);
+        if (executable) return executable;
+    }
+    return NULL;
+#else
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') return NULL;
+
+    const char suffix[] = "/.local/bin";
+    size_t length = strlen(home);
+    char *directory = malloc(length + sizeof(suffix));
+    if (!directory) return NULL;
+    memcpy(directory, home, length);
+    memcpy(directory + length, suffix, sizeof(suffix));
+    char *executable = find_command(directory, length + sizeof(suffix) - 1, command);
+    free(directory);
+    return executable;
+#endif
+}
+
+size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context)
+{
+#ifdef _WIN32
+    DWORD path_size = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    wchar_t *path = path_size ? malloc((size_t)path_size * sizeof(*path)) : NULL;
+    if (path) {
+        DWORD length = GetEnvironmentVariableW(L"PATH", path, path_size);
+        if (!length || length >= path_size) path[0] = L'\0';
+    }
+#else
+    const char *path = getenv("PATH");
+#endif
+
+    size_t count = 0;
+    for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); ++i) {
+        const AgentProvider *provider = &providers[i];
+        char *executable = search_path(path, provider->command);
+        if (!executable) executable = search_user_directories(provider->command);
+#ifndef _WIN32
+        if (!executable) executable = search_path(
+#ifdef __APPLE__
+            "/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:"
+#endif
+            "/usr/local/bin:/usr/bin", provider->command);
+#endif
+        if (executable) {
+            if (visitor) visitor(provider->name, executable, provider->driver, context);
+            free(executable);
+            ++count;
+        }
+    }
+#ifdef _WIN32
+    free(path);
+#endif
+    return count;
+}

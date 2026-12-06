@@ -1,0 +1,379 @@
+#include "agent_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    char *turn;
+    char *prompt;
+    bool thread_open, quota_pending;
+} CodexState;
+
+enum {
+    INITIALIZE = 1, ACCOUNT, MODELS, QUOTAS, THREAD, TURN, INTERRUPT
+};
+
+/** Allocate a JSON-RPC request with optional numeric ID and empty parameters. */
+static yyjson_mut_doc *request(const char *method, unsigned id, yyjson_mut_val **params)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return NULL;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    if (!root || !yyjson_mut_obj_add_str(doc, root, "method", method) ||
+        (id && !yyjson_mut_obj_add_uint(doc, root, "id", id)) ||
+        (params && !(*params = yyjson_mut_obj_add_obj(doc, root, "params")))) {
+        yyjson_mut_doc_free(doc);
+        return NULL;
+    }
+    yyjson_mut_doc_set_root(doc, root);
+    return doc;
+}
+
+/** Start the local app-server and negotiate the stdio protocol. */
+static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOptions *options)
+{
+    agent->driver_state = calloc(1, sizeof(CodexState));
+    if (!agent->driver_state) return false;
+    char *args[] = {(char *)executable, "app-server", "--listen", "stdio://", NULL};
+    agent->process = zist_cli_start(executable, args, options->directory,
+                                  zist_agent_receive_line, zist_agent_process_ended, agent);
+    if (!agent->process) return false;
+    yyjson_mut_val *params;
+    yyjson_mut_doc *doc = request("initialize", INITIALIZE, &params);
+    if (!doc) return false;
+    yyjson_mut_val *client = yyjson_mut_obj_add_obj(doc, params, "clientInfo");
+    if (!client || !yyjson_mut_obj_add_str(doc, client, "name", "zist") ||
+        !yyjson_mut_obj_add_str(doc, client, "title", "Zist") ||
+        !yyjson_mut_obj_add_str(doc, client, "version", "0.1.0")) {
+        yyjson_mut_doc_free(doc);
+        return false;
+    }
+    return zist_agent_write(agent, doc);
+}
+
+/** Request the current Codex plan quota windows. */
+static bool refresh(Zist_Agent *agent)
+{
+    CodexState *state = agent->driver_state;
+    if (state->quota_pending) return true;
+    state->quota_pending = zist_agent_write(agent, request("account/rateLimits/read", QUOTAS, NULL));
+    return state->quota_pending;
+}
+
+/** Submit a turn in an opened Codex thread. */
+static bool start_turn(Zist_Agent *agent, const char *prompt)
+{
+    yyjson_mut_val *params;
+    yyjson_mut_doc *doc = request("turn/start", TURN, &params);
+    if (!doc) return false;
+    yyjson_mut_val *input = yyjson_mut_obj_add_arr(doc, params, "input");
+    yyjson_mut_val *text = input ? yyjson_mut_arr_add_obj(doc, input) : NULL;
+    if (!text || !yyjson_mut_obj_add_str(doc, text, "type", "text") ||
+        !yyjson_mut_obj_add_str(doc, text, "text", prompt) ||
+        !yyjson_mut_obj_add_str(doc, params, "threadId", agent->session)) {
+        yyjson_mut_doc_free(doc);
+        return false;
+    }
+    return zist_agent_write(agent, doc);
+}
+
+/** Open or resume a Codex thread on demand, then submit the queued prompt. */
+static bool send(Zist_Agent *agent, const char *prompt)
+{
+    CodexState *state = agent->driver_state;
+    free(state->turn);
+    state->turn = NULL;
+    if (state->thread_open) return start_turn(agent, prompt);
+    yyjson_mut_val *params;
+    yyjson_mut_doc *doc = request(agent->session ? "thread/resume" : "thread/start", THREAD, &params);
+    if (!doc) return false;
+    if ((agent->session && !yyjson_mut_obj_add_str(doc, params, "threadId", agent->session)) ||
+        (agent->model && !yyjson_mut_obj_add_str(doc, params, "model", agent->model)) ||
+        (agent->read_only &&
+         (!yyjson_mut_obj_add_str(doc, params, "sandbox", "read-only") ||
+          !yyjson_mut_obj_add_str(doc, params, "approvalPolicy", "never")))) {
+        yyjson_mut_doc_free(doc);
+        return false;
+    }
+    state->prompt = zist_agent_copy(prompt);
+    if (state->prompt && zist_agent_write(agent, doc)) return true;
+    if (!state->prompt) yyjson_mut_doc_free(doc);
+    free(state->prompt);
+    state->prompt = NULL;
+    return false;
+}
+
+/** Interrupt the current turn, deferring until its ID arrives if necessary. */
+static bool interrupt(Zist_Agent *agent)
+{
+    CodexState *state = agent->driver_state;
+    if (!state->turn) {
+        agent->cancelled = true;
+        return true;
+    }
+    yyjson_mut_val *params;
+    yyjson_mut_doc *doc = request("turn/interrupt", INTERRUPT, &params);
+    if (!doc) return false;
+    if (!yyjson_mut_obj_add_str(doc, params, "threadId", agent->session) ||
+        !yyjson_mut_obj_add_str(doc, params, "turnId", state->turn)) {
+        yyjson_mut_doc_free(doc);
+        return false;
+    }
+    return zist_agent_write(agent, doc);
+}
+
+/** Send a single-use approval decision for command or file-change requests. */
+static bool approve(Zist_Agent *agent, yyjson_val *incoming, bool allow)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) return false;
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_val *id = yyjson_val_mut_copy(doc, yyjson_obj_get(incoming, "id"));
+    yyjson_mut_val *result = root ? yyjson_mut_obj_add_obj(doc, root, "result") : NULL;
+    if (!result || !id || !yyjson_mut_obj_add_val(doc, root, "id", id) ||
+        !yyjson_mut_obj_add_str(doc, result, "decision", allow ? "accept" : "decline")) {
+        yyjson_mut_doc_free(doc);
+        return false;
+    }
+    yyjson_mut_doc_set_root(doc, root);
+    return zist_agent_write(agent, doc);
+}
+
+/** Normalize a Codex quota snapshot's primary and secondary windows. */
+static void emit_quota(Zist_Agent *agent, yyjson_val *limits, const char *fallback_id)
+{
+    const char *bucket_id = zist_json_str(limits, "limitId");
+    if (!bucket_id) bucket_id = fallback_id;
+    const char *name = zist_json_str(limits, "limitName");
+    if (!name && strcmp(bucket_id, "codex")) name = bucket_id;
+    const char *keys[] = {"primary", "secondary"};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        yyjson_val *window = yyjson_obj_get(limits, keys[i]);
+        yyjson_val *used = yyjson_obj_get(window, "usedPercent");
+        if (!yyjson_is_num(used)) continue;
+        char id[128];
+        snprintf(id, sizeof(id), "%s/%s", bucket_id, keys[i]);
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA, .id = id, .quota = {
+            .name = name,
+            .used_percent = yyjson_get_num(used),
+            .window_minutes = (uint32_t)zist_json_uint(window, "windowDurationMins"),
+            .resets_at = (int64_t)zist_json_uint(window, "resetsAt"),
+        }});
+    }
+}
+
+/** Publish distinct Codex buckets and the earned reset and credit balances for the account. */
+static void emit_quota_snapshot(Zist_Agent *agent, yyjson_val *snapshot)
+{
+    yyjson_val *base = yyjson_obj_get(snapshot, "rateLimits");
+    yyjson_val *buckets = yyjson_obj_get(snapshot, "rateLimitsByLimitId");
+    const char *base_id = zist_json_str(base, "limitId");
+    if (!base_id) base_id = "codex";
+    yyjson_val *metered_base = yyjson_obj_get(buckets, base_id);
+    if (yyjson_is_obj(metered_base)) base = metered_base;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT});
+    emit_quota(agent, base, base_id);
+
+    yyjson_val *key, *bucket;
+    size_t index, count;
+    yyjson_obj_foreach(buckets, index, count, key, bucket) {
+        const char *id = yyjson_get_str(key);
+        if (strcmp(id, base_id)) emit_quota(agent, bucket, id);
+    }
+
+    yyjson_val *credits = yyjson_obj_get(base, "credits");
+    yyjson_val *spend = yyjson_obj_get(base, "individualLimit");
+    const char *unit = zist_json_str(spend, "unit");
+    yyjson_val *earned = yyjson_obj_get(snapshot, "rateLimitResetCredits");
+    yyjson_val *available = yyjson_obj_get(earned, "availableCount");
+    int64_t expiry = 0;
+    yyjson_val *offer;
+    yyjson_arr_foreach(yyjson_obj_get(earned, "credits"), index, count, offer) {
+        const char *status = zist_json_str(offer, "status");
+        if (!status || strcmp(status, "available")) continue;
+        int64_t timestamp = (int64_t)zist_json_uint(offer, "expiresAt");
+        if (timestamp > 0 && (!expiry || timestamp < expiry)) expiry = timestamp;
+    }
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ALLOWANCE, .allowance = {
+        .has_reset_count = yyjson_is_uint(available), .resets_available = yyjson_get_uint(available),
+        .next_reset_expiry = expiry, .credit_balance = zist_json_str(credits, "balance"),
+        .unlimited_credits = yyjson_is_true(yyjson_obj_get(credits, "unlimited")),
+        .monthly_spend = zist_json_str(spend, "used"), .monthly_cap = zist_json_str(spend, "limit"),
+        .monthly_spend_in_usd = unit && !strcmp(unit, "usd"),
+        .spend_cap_reached = yyjson_is_true(yyjson_obj_get(base, "spendControlReached")),
+        .monthly_resets_at = (int64_t)zist_json_uint(spend, "resetsAt"),
+    }});
+}
+
+/** Publish the last reported Codex model request's tokens. */
+static void emit_usage(Zist_Agent *agent, yyjson_val *usage)
+{
+    if (!yyjson_is_obj(usage)) return;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_USAGE, .usage = {
+        .input = zist_json_uint(usage, "inputTokens"),
+        .output = zist_json_uint(usage, "outputTokens"),
+        .cached_input = zist_json_uint(usage, "cachedInputTokens"),
+        .reasoning = zist_json_uint(usage, "reasoningOutputTokens"),
+    }});
+}
+
+/** Dispatch one app-server notification or server-initiated request. */
+static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *method)
+{
+    CodexState *state = agent->driver_state;
+    yyjson_val *params = yyjson_obj_get(message, "params");
+    yyjson_val *id = yyjson_obj_get(message, "id");
+    const char *thread = zist_json_str(params, "threadId");
+    const char *turn_id = zist_json_str(params, "turnId");
+    bool same_thread = !thread || (agent->session && !strcmp(thread, agent->session));
+    bool same_turn = !turn_id || !state->turn || !strcmp(turn_id, state->turn);
+    if (id) {
+        if (same_thread && same_turn && agent->busy &&
+            (!strcmp(method, "item/commandExecution/requestApproval") ||
+             !strcmp(method, "item/fileChange/requestApproval"))) {
+            char *key = yyjson_val_write(id, 0, NULL);
+            const char *detail = zist_json_str(params, "command");
+            if (!detail) detail = zist_json_str(params, "reason");
+            zist_agent_request_approval(agent, message, key, method, detail);
+            free(key);
+        } else {
+            const char *json = yyjson_val_write(id, 0, NULL);
+            if (json) {
+                char response[512];
+                int length = snprintf(response, sizeof(response), "{\"id\":%s,\"error\":{\"code\":-32601,\"message\":\"Unsupported client request\"}}", json);
+                if (length > 0 && (size_t)length < sizeof(response)) zist_cli_write(agent->process, response);
+                free((void *)json);
+            }
+        }
+        return;
+    }
+    if (!strcmp(method, "account/rateLimits/updated")) {
+        emit_quota(agent, yyjson_obj_get(params, "rateLimits"), "codex");
+    } else if (!strcmp(method, "account/updated")) {
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACCOUNT,
+            .text = zist_json_str(params, "authMode"), .detail = zist_json_str(params, "planType")});
+    } else if (!same_thread || !same_turn) {
+        return;
+    } else if (!strcmp(method, "thread/tokenUsage/updated")) {
+        emit_usage(agent, yyjson_obj_get(yyjson_obj_get(params, "tokenUsage"), "last"));
+    } else if (!agent->busy) {
+        return;
+    } else if (!strcmp(method, "item/agentMessage/delta")) {
+        const char *text = zist_json_str(params, "delta");
+        if (text && *text) {
+            agent->streamed = true;
+            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+        }
+    } else if (!strcmp(method, "turn/completed")) {
+        yyjson_val *turn = yyjson_obj_get(params, "turn");
+        const char *id = zist_json_str(turn, "id");
+        if (id && state->turn && strcmp(id, state->turn)) return;
+        const char *status = zist_json_str(turn, "status");
+        const char *error = zist_json_str(yyjson_obj_get(turn, "error"), "message");
+        zist_agent_finish(agent, status && !strcmp(status, "completed"), error ? error : status);
+    } else if (!strcmp(method, "item/started") || !strcmp(method, "item/completed")) {
+        yyjson_val *item = yyjson_obj_get(params, "item");
+        const char *type = zist_json_str(item, "type");
+        if (!type) return;
+        if (!strcmp(type, "agentMessage")) {
+            const char *text = zist_json_str(item, "text");
+            if (!strcmp(method, "item/completed") && !agent->streamed && text) {
+                zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+            }
+        } else {
+            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY,
+                .id = zist_json_str(item, "id"), .text = type, .detail = zist_json_str(item, "command"),
+                .success = !strcmp(method, "item/completed")});
+        }
+    }
+}
+
+/** Resolve app-server replies and advance the session's request state. */
+static void receive(Zist_Agent *agent, yyjson_val *message)
+{
+    const char *method = zist_json_str(message, "method");
+    if (method) {
+        receive_event(agent, message, method);
+        return;
+    }
+    CodexState *state = agent->driver_state;
+    uint64_t id = zist_json_uint(message, "id");
+    yyjson_val *result = yyjson_obj_get(message, "result");
+    yyjson_val *error = yyjson_obj_get(message, "error");
+    const char *detail = zist_json_str(error, "message");
+
+    switch (id) {
+    case INITIALIZE:
+        if (!result || !zist_agent_write(agent, request("initialized", 0, NULL))) {
+            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ERROR,
+                .text = detail ? detail : "Codex initialization failed."});
+            return;
+        }
+        zist_agent_write(agent, request("account/read", ACCOUNT, NULL));
+        zist_agent_write(agent, request("model/list", MODELS, NULL));
+        refresh(agent);
+        zist_agent_ready(agent);
+        break;
+    case ACCOUNT: {
+        yyjson_val *account = yyjson_obj_get(result, "account");
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACCOUNT,
+            .text = zist_json_str(account, "type"), .detail = zist_json_str(account, "planType")});
+        break;
+    }
+    case MODELS: {
+        size_t index, count;
+        yyjson_val *model;
+        yyjson_arr_foreach(yyjson_obj_get(result, "data"), index, count, model) {
+            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_MODEL,
+                .id = zist_json_str(model, "model"), .text = zist_json_str(model, "displayName"),
+                .success = yyjson_is_true(yyjson_obj_get(model, "isDefault"))});
+        }
+        break;
+    }
+    case QUOTAS:
+        state->quota_pending = false;
+        if (result) emit_quota_snapshot(agent, result);
+        break;
+    case THREAD: {
+        char *prompt = state->prompt;
+        state->prompt = NULL;
+        const char *session = zist_json_str(yyjson_obj_get(result, "thread"), "id");
+        if (!zist_agent_set_session(agent, session)) {
+            zist_agent_finish(agent, false, detail ? detail : "Could not open Codex thread.");
+            free(prompt);
+            break;
+        }
+        state->thread_open = true;
+        if (agent->cancelled || !start_turn(agent, prompt)) {
+            zist_agent_finish(agent, false, agent->cancelled ? "Cancelled" : "Could not start Codex turn.");
+        }
+        free(prompt);
+        break;
+    }
+    case TURN:
+        if (!agent->busy) break;
+        state->turn = zist_agent_copy(zist_json_str(yyjson_obj_get(result, "turn"), "id"));
+        if (!state->turn) zist_agent_finish(agent, false, detail ? detail : "Codex did not return a turn ID.");
+        else if (agent->cancelled) interrupt(agent);
+        break;
+    case INTERRUPT:
+        if (error && detail) zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ERROR, .text = detail});
+        break;
+    }
+}
+
+/** Release state owned by the Codex protocol adapter. */
+static void dispose(Zist_Agent *agent)
+{
+    CodexState *state = agent->driver_state;
+    if (!state) return;
+    free(state->turn);
+    free(state->prompt);
+    free(state);
+}
+
+const Zist_AgentDriver zist_codex_driver = {
+    .start = start, .receive = receive, .send = send, .interrupt = interrupt,
+    .approve = approve, .refresh = refresh, .dispose = dispose,
+};

@@ -1,3 +1,9 @@
 [submodule "vendors/causality"]
 	path = vendors/causality
 	url = https://github.com/Rounak-Paul/causality.git
+[submodule "vendors/libuv"]
+	path = vendors/libuv
+	url = https://github.com/libuv/libuv.git
+[submodule "vendors/yyjson"]
+	path = vendors/yyjson
+	url = https://github.com/ibireme/yyjson.git

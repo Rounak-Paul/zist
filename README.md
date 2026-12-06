@@ -24,3 +24,9 @@ cmake --build build --config Release --parallel
 ```
 
 Causality is statically linked into the executable. Running Zist requires a Vulkan loader and driver with Vulkan 1.3 support.
+
+## Workflow editor
+
+Run `zist` from a project directory, pass one as `zist [project-directory]`, or choose **Open folder** in Zist. **Files** browses the project. Create and edit Markdown in **Instructions** and **Skills**, then add saved documents to the graph. Zist stores those libraries under `.zist/instructions/` and `.zist/skills/` in the project.
+
+Add Markdown, Agent, and Concat nodes from the toolbar. Drag pins to wire them together, drag the canvas to pan, and scroll to zoom. **Fit** frames the entire graph. **Preview flow** animates through the current links and shows progress. The graph is editable for the current app session.
