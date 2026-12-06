@@ -12,6 +12,11 @@ add_subdirectory(vendors/causality EXCLUDE_FROM_ALL)
 if(WIN32)
     # Causality is linked directly into Zist, so its API uses ordinary symbols.
     target_compile_definitions(causality PUBLIC "CA_API=")
+    target_precompile_headers(causality PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/causality_win32.h")
+endif()
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    set_property(SOURCE vendors/causality/causality/src/ui/motion_lists.c
+        TARGET_DIRECTORY causality APPEND PROPERTY COMPILE_OPTIONS /experimental:c11atomics)
 endif()
 
 add_executable(zist src/main.c)
