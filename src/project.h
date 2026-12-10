@@ -25,7 +25,7 @@ typedef struct {
 
 typedef enum { ZIST_INSTRUCTION, ZIST_SKILL } Zist_DocumentKind;
 
-enum { ZIST_DOCUMENT_NAME_LIMIT = 96, ZIST_DOCUMENT_LIMIT = 16384 };
+enum { ZIST_DOCUMENT_NAME_LIMIT = 96, ZIST_DOCUMENT_LIMIT = 16384, ZIST_FILE_VIEW_LIMIT = 262144 };
 
 /** Open a directory as the project. A null directory means the current working directory. */
 bool zist_project_open(Zist_Project *project, const char *directory);
@@ -42,11 +42,21 @@ bool zist_project_expand(const Zist_Project *project, Zist_ProjectEntry *entry);
 /** Get the last path component, recognizing the separators used by the platform. */
 const char *zist_project_basename(const char *path);
 
+/** Recognize a Markdown file extension. */
+bool zist_project_is_markdown(const char *path);
+
 /** Resolve a regular file within the project and return an owned absolute path. */
 char *zist_project_resolve_file(const Zist_Project *project, const char *path);
 
-/** Return a bounded, owned text preview. Sets note for unreadable, binary, or partial files. */
-char *zist_project_preview(const Zist_Project *project, const char *path, const char **note);
+/** Read a UTF-8 file for the workspace, setting note if it cannot be edited or viewed. */
+char *zist_project_read_file(const Zist_Project *project, const char *path, const char **note);
+
+/** Load a bounded project-local raster image as an owned data URL. */
+char *zist_project_image_uri(const Zist_Project *project, const char *path);
+
+/** Atomically replace an unchanged file after revalidating its canonical path. */
+bool zist_project_save_file(const Zist_Project *project, const char *path, const char *canonical,
+                            const char *original, const char *content, const char **error);
 
 /** Load a complete editable document from its Zist library, or return NULL and a reason. */
 char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind kind,

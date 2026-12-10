@@ -4,6 +4,8 @@
 
 #include "editor.h"
 #include "navigation.h"
+#include "file_workspace.h"
+#include "markdown.h"
 #include "workflow.h"
 
 #include <ca_components.h>
@@ -25,10 +27,18 @@ static const Zist_NodeType types[] = {
 static const Zist_NodeType skill_type = {.name = "Skill", .accent = 0x453756FF, .output = "Skill"};
 
 static const char editor_css[] =
+    ".ca-titlebar { height: 34px; background: #141e21; border-bottom: 1px solid #344549; }"
+    ".ca-titlebar-title { color: #d8ede6; font-size: 12px; }"
+    ".ca-titlebar-control { color: #b3d7c8; }"
+    ".ca-titlebar-control:hover { background: #283e3a; color: #e1f3eb; }"
+    ".ca-titlebar-control:active { background: #334f46; }"
+    ".ca-titlebar-close:hover { background: #733b43; color: #fff2f3; }"
     ".zist-root { overflow: hidden; background: #101619; }"
     ".zist-editor-split { height: 100%; flex-grow: 1; flex-basis: 1px;"
         " min-width: 0px; min-height: 0px; overflow: hidden; background: #28383b; }"
     ".zist-workspace { height: 100%; flex-grow: 1; min-width: 0px; min-height: 0px; overflow: hidden; }"
+    ".zist-graph-page { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
+        " overflow: hidden; background: #0b1215; }"
     ".zist-toolbar { width: 100%; min-height: 45px; padding: 8px 12px; gap: 6px; flex-wrap: wrap;"
         " align-items: center; flex-shrink: 0; background: #141e21; border-bottom: 1px solid #344549; }"
     ".zist-separator { width: 1px; height: 21px; margin: 0px 3px;"
@@ -67,7 +77,8 @@ struct Zist_Editor {
     Zist_Workflow workflow;
     Ca_NodeGraph graph;
     Zist_Navigation *navigation;
-    Ca_Div *workspace, *toolbar, *canvas, *footer;
+    Zist_FileWorkspace *files;
+    Ca_Div *workspace, *graph_page, *toolbar, *canvas, *footer;
     Ca_Label *count;
     Ca_Button *remove_button, *preview_button, *fit_button;
     Ca_Progress *progress;
@@ -170,6 +181,7 @@ static void preview_clicked(Ca_Button *button, void *context)
 
 void zist_editor_tick(Zist_Editor *editor)
 {
+    zist_file_workspace_tick(editor->files);
     if (!editor->preview_layers) return;
     editor->preview_elapsed = (double)uv_hrtime() / 1e9 - editor->preview_started;
     if (editor->preview_elapsed >= editor->preview_duration) {
@@ -357,7 +369,10 @@ static void add_node_clicked(Ca_Button *button, void *context)
 /** Create a node from the Inspector without copying or changing the source file. */
 static bool add_document_node(const char *title, const char *path, bool skill, void *context)
 {
-    return add_node(context, skill ? &skill_type : &types[0], title, path);
+    Zist_Editor *editor = context;
+    if (!add_node(editor, skill ? &skill_type : &types[0], title, path)) return false;
+    zist_file_workspace_show_graph(editor->files);
+    return true;
 }
 
 /** Delete selected nodes and incident links as one editor operation. */
@@ -386,15 +401,24 @@ static void fit_clicked(Ca_Button *button, void *context)
     ca_node_graph_request_fit(&editor->graph);
 }
 
-/** Delete selected nodes with the Delete key while this editor window has focus. */
+/** Dispatch graph or file shortcuts to the active central tab. */
 static void editor_key(const Ca_Event *event, void *context)
 {
     Zist_Editor *editor = context;
-    if (event->window == editor->window && event->key.action == CA_PRESS &&
-        !zist_navigation_is_editing(editor->navigation) && ca_node_graph_hovered(&editor->graph) &&
+    if (event->window != editor->window || zist_navigation_is_editing(editor->navigation)) return;
+    if (!zist_file_workspace_graph_active(editor->files)) {
+        zist_file_workspace_key(editor->files, event);
+    } else if (event->key.action == CA_PRESS && ca_node_graph_hovered(&editor->graph) &&
         (event->key.key == CA_KEY_DELETE || event->key.key == CA_KEY_BACKSPACE)) {
         remove_selected(NULL, editor);
     }
+}
+
+/** Open the selected Inspector file in the central workspace. */
+static void open_workspace_file(const char *root, const char *path, void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_open(editor->files, root, path);
 }
 
 /** Build the Inspector, controls, canvas host, and bounded workspace footer. */
@@ -413,6 +437,9 @@ static bool build_shell(Zist_Editor *editor)
     bool navigation_mounted = zist_navigation_mount_pane(editor->navigation);
 
     editor->workspace = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-workspace"});
+    Ca_Div *tabs = ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tabs"});
+    ca_div_end();
+    editor->graph_page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-page"});
     editor->toolbar = ca_div_begin(&(Ca_DivDesc){.style = "zist-toolbar"});
     const char *buttons[] = {"+ Markdown", "+ Agent", "+ Concat"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
@@ -452,9 +479,11 @@ static bool build_shell(Zist_Editor *editor)
     editor->progress = ca_progress(&(Ca_ProgressDesc){.width = 92, .height = 5, .bar_color = 0xA2E4C1FF, .hidden = true});
     ca_div_end();
     ca_div_end();
+    editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->graph_page, tabs);
+    ca_div_end();
     ca_split_end();
     ca_ui_end();
-    return navigation_mounted;
+    return navigation_mounted && editor->files;
 }
 
 /** Fit the canvas between the measured toolbar and footer when their bounds change. */
@@ -462,11 +491,11 @@ static void resize_canvas(void *context)
 {
     Zist_Editor *editor = context;
     if (editor->closing) return;
-    ca_signal_get(ca_div_size_signal(editor->workspace));
+    ca_signal_get(ca_div_size_signal(editor->graph_page));
     ca_signal_get(ca_div_size_signal(editor->toolbar));
     ca_signal_get(ca_div_size_signal(editor->footer));
-    float width = ca_div_get_layout_width(editor->workspace);
-    float height = ca_div_get_layout_height(editor->workspace);
+    float width = ca_div_get_layout_width(editor->graph_page);
+    float height = ca_div_get_layout_height(editor->graph_page);
     float top = ca_div_get_layout_height(editor->toolbar);
     float footer = ca_div_get_layout_height(editor->footer);
     if (width > 0 && height > top + footer && top > 0 && footer > 0) {
@@ -493,12 +522,18 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         zist_editor_destroy(editor);
         return NULL;
     }
-    editor->style = ca_css_parse(editor_css);
+    size_t style_size = sizeof(editor_css) + strlen(zist_file_workspace_css) + strlen(zist_markdown_css);
+    char *style = malloc(style_size);
+    if (style) {
+        snprintf(style, style_size, "%s%s%s", editor_css, zist_file_workspace_css, zist_markdown_css);
+        editor->style = ca_css_parse(style);
+        free(style);
+    }
     if (!editor->style) {
         zist_editor_destroy(editor);
         return NULL;
     }
-    editor->navigation = zist_navigation_create(instance, directory, add_document_node, editor);
+    editor->navigation = zist_navigation_create(instance, directory, add_document_node, open_workspace_file, editor);
     if (!editor->navigation) {
         zist_editor_destroy(editor);
         return NULL;
@@ -523,6 +558,11 @@ void zist_editor_close(Zist_Editor *editor)
     }
 }
 
+bool zist_editor_can_close(Zist_Editor *editor)
+{
+    return !editor || zist_file_workspace_can_close(editor->files);
+}
+
 void zist_editor_destroy(Zist_Editor *editor)
 {
     if (!editor) return;
@@ -530,6 +570,7 @@ void zist_editor_destroy(Zist_Editor *editor)
     ca_node_graph_destroy(&editor->graph);
     zist_workflow_destroy(&editor->workflow);
     zist_navigation_destroy(editor->navigation);
+    zist_file_workspace_destroy(editor->files);
     ca_css_destroy(editor->style);
     free(editor);
 }

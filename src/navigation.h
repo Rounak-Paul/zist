@@ -7,9 +7,12 @@ typedef struct Zist_Navigation Zist_Navigation;
 /** Add a document-backed node. The title and absolute path are borrowed for the call. */
 typedef bool (*Zist_DocumentNodeFn)(const char *title, const char *absolute_path, bool skill, void *context);
 
+/** Open a project-relative file in the central workspace. Root and path are borrowed for the call. */
+typedef void (*Zist_OpenFileFn)(const char *root, const char *path, void *context);
+
 /** Open the project navigation rooted at directory, or the current directory if null. */
 Zist_Navigation *zist_navigation_create(Ca_Instance *instance, const char *directory,
-                                        Zist_DocumentNodeFn add_node, void *context);
+                                        Zist_DocumentNodeFn add_node, Zist_OpenFileFn open_file, void *context);
 
 /** Mount the icon rail for navigation in the current UI parent. */
 void zist_navigation_mount_rail(Zist_Navigation *navigation);

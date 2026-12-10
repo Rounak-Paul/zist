@@ -40,7 +40,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev libshaderc-dev glslang-dev spirv-tools \
-            xorg-dev libwayland-dev wayland-protocols libxkbcommon-dev
+            xorg-dev libwayland-dev wayland-protocols libxkbcommon-dev libwebkit2gtk-4.1-dev
+
+      - name: Install the WebView2 SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "1.0.3650.58"
+          $archive = Join-Path $env:RUNNER_TEMP "zist-webview2.zip"
+          $sdk = Join-Path $env:RUNNER_TEMP "zist-webview2-sdk"
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $sdk
+          "CAUSALITY_WEBVIEW2_SDK_DIR=$sdk" >> $env:GITHUB_ENV
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

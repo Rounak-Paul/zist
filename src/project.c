@@ -56,11 +56,10 @@ static int compare_folded(const char *a, const char *b)
     return (unsigned char)*a - (unsigned char)*b;
 }
 
-/** Recognize Markdown members of a Zist library. */
-static bool is_markdown(const char *path)
+bool zist_project_is_markdown(const char *path)
 {
     const char *dot = strrchr(zist_project_basename(path), '.');
-    return dot && !compare_folded(dot, ".md");
+    return dot && (!compare_folded(dot, ".md") || !compare_folded(dot, ".markdown"));
 }
 
 /** Return the reserved project directory for one of Zist's document types. */
@@ -77,7 +76,8 @@ static bool is_library_member(Zist_DocumentKind kind, const char *path)
     size_t prefix = strlen(library);
     if (strncmp(path, library, prefix) || path[prefix] != '/') return false;
     const char *name = path + prefix + 1;
-    return *name && !strchr(name, '/') && !strchr(name, '\\') && is_markdown(name);
+    const char *dot = strrchr(name, '.');
+    return *name && !strchr(name, '/') && !strchr(name, '\\') && dot && !compare_folded(dot, ".md");
 }
 
 /** Join a parent path and child name as UTF-8, using libuv-compatible separators. */
@@ -251,7 +251,7 @@ static void scan_library(Zist_Project *project, Ca_DynArray *library, Zist_Docum
         Zist_ProjectEntry **children = directory->children.data;
         for (size_t i = 0; i < directory->children.count; ++i) {
             const Zist_ProjectEntry *file = children[i];
-            if (file->kind != ZIST_FILE || !is_markdown(file->path)) continue;
+            if (file->kind != ZIST_FILE || !is_library_member(kind, file->path)) continue;
             size_t length = strlen(file->name) - 3;
             if (!length) continue;
             Zist_ProjectDocument entry = {.path = copy_text(file->path), .name = copy_text(file->name)};
@@ -328,11 +328,9 @@ void zist_project_destroy(Zist_Project *project)
     memset(project, 0, sizeof(*project));
 }
 
-/** Read up to limit bytes, detecting binary content and an incomplete read. */
-static char *read_text(const Zist_Project *project, const char *path, int limit, bool *truncated, const char **note)
+/** Read a bounded regular project file and report the number of bytes returned. */
+static char *read_file_bytes(const Zist_Project *project, const char *path, int limit, int *size)
 {
-    *truncated = false;
-    *note = "Preview unavailable";
     char *absolute = zist_project_resolve_file(project, path);
     if (!absolute) return NULL;
 
@@ -364,6 +362,18 @@ static char *read_text(const Zist_Project *project, const char *path, int limit,
         free(text);
         return NULL;
     }
+    *size = length;
+    return text;
+}
+
+/** Read up to limit bytes, detecting binary content and an incomplete read. */
+static char *read_text(const Zist_Project *project, const char *path, int limit, bool *truncated, const char **note)
+{
+    *truncated = false;
+    *note = "Preview unavailable";
+    int length;
+    char *text = read_file_bytes(project, path, limit, &length);
+    if (!text) return NULL;
     for (int i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)text[i];
         if (c < 32 && c != '\n' && c != '\r' && c != '\t') {
@@ -382,11 +392,74 @@ static char *read_text(const Zist_Project *project, const char *path, int limit,
     return text;
 }
 
-char *zist_project_preview(const Zist_Project *project, const char *path, const char **note)
+/** Identify supported raster images by their file signatures. */
+static const char *image_format(const char *bytes, int size)
+{
+    if (size >= 8 && !memcmp(bytes, "\x89PNG\r\n\x1a\n", 8)) return "png";
+    if (size >= 3 && !memcmp(bytes, "\xff\xd8\xff", 3)) return "jpeg";
+    if (size >= 6 && (!memcmp(bytes, "GIF87a", 6) || !memcmp(bytes, "GIF89a", 6))) return "gif";
+    if (size >= 12 && !memcmp(bytes, "RIFF", 4) && !memcmp(bytes + 8, "WEBP", 4)) return "webp";
+    return NULL;
+}
+
+char *zist_project_image_uri(const Zist_Project *project, const char *path)
+{
+    enum { MAX_IMAGE_BYTES = 1024 * 1024 };
+    int size;
+    char *bytes = read_file_bytes(project, path, MAX_IMAGE_BYTES, &size);
+    if (!bytes) return NULL;
+    const char *format = size <= MAX_IMAGE_BYTES ? image_format(bytes, size) : NULL;
+    char prefix[32];
+    size_t length = format ? (size_t)snprintf(prefix, sizeof(prefix), "data:image/%s;base64,", format) : 0;
+    char *uri = format ? malloc(length + ((size_t)size + 2) / 3 * 4 + 1) : NULL;
+    if (uri) {
+        static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const unsigned char *input = (const unsigned char *)bytes;
+        memcpy(uri, prefix, length);
+        for (int i = 0; i < size; i += 3) {
+            unsigned value = (unsigned)input[i] << 16;
+            if (i + 1 < size) value |= (unsigned)input[i + 1] << 8;
+            if (i + 2 < size) value |= input[i + 2];
+            uri[length++] = alphabet[value >> 18];
+            uri[length++] = alphabet[(value >> 12) & 63];
+            uri[length++] = i + 1 < size ? alphabet[(value >> 6) & 63] : '=';
+            uri[length++] = i + 2 < size ? alphabet[value & 63] : '=';
+        }
+        uri[length] = '\0';
+    }
+    free(bytes);
+    return uri;
+}
+
+/** Validate UTF-8, rejecting invalid scalar values and incomplete sequences. */
+static bool valid_utf8(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned lead = *p++;
+        if (lead < 0x80) continue;
+        unsigned count = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
+        if (lead < 0xC2 || lead > 0xF4 ||
+            (lead == 0xE0 && *p < 0xA0) || (lead == 0xED && *p >= 0xA0) ||
+            (lead == 0xF0 && *p < 0x90) || (lead == 0xF4 && *p >= 0x90)) return false;
+        while (count--) {
+            if ((*p & 0xC0) != 0x80) return false;
+            ++p;
+        }
+    }
+    return true;
+}
+
+char *zist_project_read_file(const Zist_Project *project, const char *path, const char **note)
 {
     bool truncated;
-    char *text = read_text(project, path, 8192, &truncated, note);
-    if (truncated) *note = "Preview limited to 8 KiB";
+    char *text = read_text(project, path, ZIST_FILE_VIEW_LIMIT, &truncated, note);
+    if (text && !valid_utf8(text)) {
+        free(text);
+        *note = "This file is not UTF-8 text";
+        return NULL;
+    }
+    if (truncated) *note = "Showing the first 256 KiB";
     return text;
 }
 
@@ -497,6 +570,62 @@ static int publish_document(const char *temporary, const char *destination, cons
     if (write_document(fd, content)) return 0;
     discard_temp(destination);
     return UV_EIO;
+}
+
+bool zist_project_save_file(const Zist_Project *project, const char *path, const char *canonical,
+                            const char *original, const char *content, const char **error)
+{
+    *error = "Could not save the file";
+    char *destination = zist_project_resolve_file(project, path);
+    if (!destination || strcmp(destination, canonical)) {
+        free(destination);
+        *error = "The file moved or was removed on disk";
+        return false;
+    }
+    size_t prefix = (size_t)(zist_project_basename(destination) - destination);
+    static const char suffix[] = ".zist-save-XXXXXX";
+    char *pattern = malloc(prefix + sizeof(suffix));
+    bool saved = false;
+    if (pattern) {
+        memcpy(pattern, destination, prefix);
+        memcpy(pattern + prefix, suffix, sizeof(suffix));
+        uv_fs_t request;
+        int result = uv_fs_stat(NULL, &request, destination, NULL);
+        uint64_t mode = result >= 0 ? request.statbuf.st_mode : 0;
+        uv_fs_req_cleanup(&request);
+        int fd = result >= 0 && (mode & 0200) ?
+                 uv_fs_mkstemp(NULL, &request, pattern, NULL) : -1;
+        if (fd >= 0) {
+#ifndef _WIN32
+            uv_fs_t permissions;
+            int preserved = uv_fs_fchmod(NULL, &permissions, fd, (int)(mode & 0777), NULL);
+            uv_fs_req_cleanup(&permissions);
+#else
+            int preserved = 0;
+#endif
+            bool written = write_document(fd, content);
+            if (written && preserved >= 0) {
+                bool truncated;
+                const char *note;
+                char *resolved = zist_project_resolve_file(project, path);
+                char *current = resolved && !strcmp(resolved, canonical) ?
+                    read_text(project, path, ZIST_DOCUMENT_LIMIT, &truncated, &note) : NULL;
+                if (!current || truncated || strcmp(current, original)) {
+                    *error = "The file changed on disk. Reopen it before saving.";
+                } else if (publish_document(request.path, destination, content, true) >= 0) {
+                    saved = true;
+                    *error = NULL;
+                }
+                free(current);
+                free(resolved);
+            }
+            discard_temp(request.path);
+        }
+        if (result >= 0 && (mode & 0200)) uv_fs_req_cleanup(&request);
+        free(pattern);
+    }
+    free(destination);
+    return saved;
 }
 
 char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind kind, const char *path,

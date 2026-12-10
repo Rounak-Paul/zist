@@ -57,3 +57,5 @@ dkms.conf
 
 # debug information files
 *.dwo
+
+/src/markdown_web/node_modules/

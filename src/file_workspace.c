@@ -1,0 +1,822 @@
+#include "file_workspace.h"
+#include "markdown.h"
+#include "document_editor.h"
+#include "project.h"
+
+#include <ca_icons.h>
+#include <ca_webview.h>
+#include <uv.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char zist_file_workspace_css[] =
+    ".zist-ws-tabs { width: 100%; height: 35px; flex-shrink: 0; gap: 2px;"
+        " align-items: center; padding: 3px 5px; overflow-x: auto; overflow-y: hidden;"
+        " background: #182428; border-bottom: 1px solid #344549; }"
+    ".zist-ws-tab { align-items: center; flex-shrink: 0; background: #131e21; border-top: 2px solid #26373a; }"
+    ".zist-ws-tab.active { background: #243732; border-top-color: #91c7ac; }"
+    ".zist-ws-tab-btn { max-width: 175px; padding: 0px 8px; border-width: 0px; border-radius: 0px;"
+        " background: transparent; color: #d2e7dd; font-size: 12px; }"
+    ".zist-ws-tab-btn:hover { background: #2d4640; }"
+    ".zist-ws-file { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow: hidden;"
+        " background: #0e171a; }"
+    ".zist-ws-tools { width: 100%; flex-shrink: 0; padding: 6px 9px; gap: 5px; align-items: center;"
+        " flex-wrap: wrap; background: #141e21; border-bottom: 1px solid #344549; }"
+    ".zist-ws-path { flex-grow: 1; min-width: 0px; font-size: 12px; color: #a9c2bb; }"
+    ".zist-ws-alert { width: 100%; padding: 6px 9px; gap: 7px; align-items: center; flex-wrap: wrap;"
+        " background: #332b21; }"
+    ".zist-ws-alert-text { color: #f2cd80; font-size: 12px; }"
+    ".zist-ws-header { width: 100%; flex-shrink: 0; }"
+    ".zist-ws-body { position: absolute; top: 38px; bottom: 0px; left: 0px; right: 0px; overflow: hidden; }"
+    ".zist-ws-input { width: 100%; height: 100%; min-width: 0px; min-height: 0px; padding: 12px;"
+        " border-width: 0px; border-radius: 0px; background: #10191c; color: #dbeee5;"
+        " font-size: 14px; }"
+    ".zist-ws-scroll { width: 100%; height: 100%; min-width: 0px; min-height: 0px;"
+        " padding: 18px; overflow-y: auto; overflow-x: hidden; }"
+    ".zist-ws-source-text { width: 100%; font-size: 14px; color: #dbeee5; }";
+
+typedef struct FileTab FileTab;
+
+struct FileTab {
+    Zist_FileWorkspace *workspace;
+    FileTab *retired_next;
+    char *root, *path, *canonical, *original, *content;
+    const char *note, *status;
+    uint32_t id;
+    bool editor_loaded;
+    bool markdown, editable, dirty, crlf;
+};
+
+struct Zist_FileWorkspace {
+    Ca_Instance *instance;
+    Ca_Window *window;
+    Ca_Div *tabs, *graph, *files, *header, *body, *alerts, *editor_page;
+    Ca_Label *active_tab_label;
+    Ca_Button *save_button;
+    Ca_DynArray open_tabs;
+    FileTab *active;
+    FileTab *retired;
+    uint32_t next_id, last_editor_id, pending_window;
+    uint64_t startup_deadline, close_deadline;
+    bool confirm_close, editor_started, editor_failed, close_verified;
+    Zist_Markdown markdown;
+    Zist_DocumentEditor *document_editor;
+};
+
+static void refresh_editor(Zist_FileWorkspace *workspace);
+static void document_event(Zist_DocumentEvent event, uint32_t id, const char *text, bool wiki, void *context);
+
+/** Allocate a caller-owned copy of path or document text. */
+static char *copy_text(const char *text)
+{
+    size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy) memcpy(copy, text, size);
+    return copy;
+}
+
+/** Release a file tab and its current and last-saved contents. */
+static void free_tab(FileTab *tab)
+{
+    free(tab->root);
+    free(tab->path);
+    free(tab->canonical);
+    free(tab->original);
+    free(tab->content);
+    free(tab);
+}
+
+/** Refresh the file page without rebuilding the pinned graph. */
+static void activate(Zist_FileWorkspace *workspace, FileTab *tab)
+{
+    if (workspace->active == tab) return;
+    workspace->active = tab;
+    workspace->confirm_close = false;
+    workspace->alerts = NULL;
+    workspace->save_button = NULL;
+    workspace->active_tab_label = NULL;
+    ca_set_hidden(workspace->graph, tab != NULL);
+    ca_set_hidden(workspace->files, tab == NULL);
+    refresh_editor(workspace);
+    ca_div_invalidate(workspace->tabs);
+    ca_div_invalidate(workspace->header);
+    ca_div_invalidate(workspace->body);
+}
+
+/** Return the editor's LF representation and detect a uniform CRLF source. */
+static char *editable_text(const char *original, bool *crlf)
+{
+    char *text = copy_text(original);
+    if (!text) return NULL;
+    bool windows = false, other = false;
+    char *out = text;
+    for (const char *p = original; *p; ++p) {
+        if (*p == '\r') {
+            if (p[1] == '\n') {
+                windows = true;
+                ++p;
+            } else other = true;
+            *out++ = '\n';
+        } else {
+            if (*p == '\n') other = true;
+            *out++ = *p;
+        }
+    }
+    *out = '\0';
+    *crlf = windows && !other;
+    return text;
+}
+
+/** Encode edited line endings using the original CRLF convention when applicable. */
+static char *disk_text(const FileTab *tab)
+{
+    if (!tab->crlf) return copy_text(tab->content);
+    size_t length = strlen(tab->content);
+    char *text = malloc(length * 2 + 1);
+    if (!text) return NULL;
+    char *out = text;
+    for (const char *p = tab->content; *p; ++p) {
+        if (*p == '\n') *out++ = '\r';
+        *out++ = *p;
+    }
+    *out = '\0';
+    return text;
+}
+
+/** Compare the editable LF buffer with the on-disk text, ignoring line ending style. */
+static bool unchanged(const FileTab *tab)
+{
+    const char *edit = tab->content;
+    for (const char *saved = tab->original; *saved; ++saved, ++edit) {
+        char c = *saved;
+        if (c == '\r') {
+            c = '\n';
+            if (saved[1] == '\n') ++saved;
+        }
+        if (*edit != c) return false;
+    }
+    return !*edit;
+}
+
+/** Load the current on-disk contents into a clean tab. */
+static bool load_file(FileTab *tab, const Zist_Project *project)
+{
+    const char *note;
+    char *original = zist_project_read_file(project, tab->path, &note);
+    bool editable = tab->canonical && original && strlen(original) <= ZIST_DOCUMENT_LIMIT;
+    if (original && !editable && !note) note = "Read only · editor limit is 16 KiB";
+    bool same_note = note == tab->note || (note && tab->note && !strcmp(note, tab->note));
+    if (tab->original && original && !strcmp(tab->original, original) &&
+        same_note && tab->editable == editable) {
+        free(original);
+        return false;
+    }
+    free(tab->original);
+    free(tab->content);
+    tab->original = original;
+    tab->content = editable ? editable_text(original, &tab->crlf) : NULL;
+    tab->editable = tab->content != NULL;
+    tab->note = editable && !tab->editable ? "Could not open the editor for this file" : note;
+    tab->status = NULL;
+    return true;
+}
+
+/** Open a resolved file or a tab explaining why it cannot be shown. */
+static bool open_file(Zist_FileWorkspace *workspace, const char *root, const char *path, bool require_file)
+{
+    Zist_Project project = {.root = (char *)root};
+    char *canonical = zist_project_resolve_file(&project, path);
+    if (require_file && !canonical) return false;
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        FileTab *tab = tabs[i];
+        if (!strcmp(tab->root, root) && (!strcmp(tab->path, path) ||
+            (canonical && tab->canonical && !strcmp(tab->canonical, canonical)))) {
+            if (!tab->dirty && !tab->editor_loaded) {
+                free(tab->canonical);
+                tab->canonical = canonical;
+                if (load_file(tab, &project) && workspace->active == tab) {
+                    refresh_editor(workspace);
+                    ca_div_invalidate(workspace->header);
+                    ca_div_invalidate(workspace->body);
+                }
+            } else free(canonical);
+            activate(workspace, tab);
+            return true;
+        }
+    }
+    FileTab *tab = calloc(1, sizeof(*tab));
+    if (!tab) {
+        free(canonical);
+        return false;
+    }
+    tab->workspace = workspace;
+    tab->id = ++workspace->next_id;
+    tab->root = copy_text(root);
+    tab->path = copy_text(path);
+    tab->canonical = canonical;
+    tab->markdown = zist_project_is_markdown(path);
+    if (!tab->root || !tab->path) {
+        free_tab(tab);
+        return false;
+    }
+    load_file(tab, &project);
+    if (!ca_dyn_array_push(&workspace->open_tabs, &tab)) {
+        free_tab(tab);
+        return false;
+    }
+    activate(workspace, tab);
+    return true;
+}
+
+void zist_file_workspace_open(Zist_FileWorkspace *workspace, const char *root, const char *path)
+{
+    open_file(workspace, root, path, false);
+}
+
+/** Report an operation status in the current page's alert strip. */
+static void update_alerts(Zist_FileWorkspace *workspace)
+{
+    if (workspace->alerts) ca_div_invalidate(workspace->alerts);
+}
+
+/** Resolve a relative Markdown target into a project-relative path and its basename offset. */
+static char *link_path(const FileTab *tab, const char *target, size_t *parent)
+{
+    const char *end = strpbrk(target, "#?");
+    size_t size = end ? (size_t)(end - target) : strlen(target);
+    if (!size || strcspn(target, ":") < size || target[0] == '/' || target[0] == '\\') return NULL;
+
+    *parent = (size_t)(zist_project_basename(tab->path) - tab->path);
+    char *relative = malloc(*parent + size + 4);
+    if (!relative) return NULL;
+    memcpy(relative, tab->path, *parent);
+    char *name = relative + *parent;
+    size_t written = 0;
+    for (size_t i = 0; i < size; ++i) {
+        unsigned value;
+        if (target[i] == '%' && i + 2 < size &&
+            strspn(target + i + 1, "0123456789abcdefABCDEF") >= 2 &&
+            sscanf(target + i + 1, "%2x", &value) == 1) {
+            if (!value || value == ':') {
+                free(relative);
+                return NULL;
+            }
+            name[written++] = (char)value;
+            i += 2;
+        } else name[written++] = target[i];
+    }
+    name[written] = '\0';
+    if (name[0] == '/' || name[0] == '\\') {
+        free(relative);
+        return NULL;
+    }
+    return relative;
+}
+
+/** Open a Markdown link within its current project. */
+static void follow_link(const char *target, bool wiki, void *context)
+{
+    Zist_FileWorkspace *workspace = context;
+    FileTab *tab = workspace->active;
+    if (!tab || !*target || target[0] == '#') return;
+    size_t parent;
+    char *relative = link_path(tab, target, &parent);
+    if (!relative) {
+        tab->status = "This link points outside the project";
+        update_alerts(workspace);
+        return;
+    }
+    char *name = relative + parent;
+    bool opened = open_file(workspace, tab->root, relative, true) ||
+                  (wiki && parent && open_file(workspace, tab->root, name, true));
+    if (!opened && wiki) {
+        memcpy(name + strlen(name), ".md", 4);
+        opened = open_file(workspace, tab->root, relative, true) ||
+                 (parent && open_file(workspace, tab->root, name, true));
+    }
+    if (!opened) {
+        tab->status = "No matching file in this project";
+        update_alerts(workspace);
+    }
+    free(relative);
+}
+
+/** Return a supported, project-local image to the note that requested it. */
+static void serve_image(FileTab *tab, const char *target, bool wiki)
+{
+    size_t parent;
+    char *relative = link_path(tab, target, &parent);
+    Zist_Project project = {.root = tab->root};
+    char *uri = relative ? zist_project_image_uri(&project, relative) : NULL;
+    if (!uri && relative && wiki && parent) uri = zist_project_image_uri(&project, relative + parent);
+    zist_document_editor_image(tab->workspace->document_editor, tab->id, target, wiki, uri);
+    free(uri);
+    free(relative);
+}
+
+/** Draw the Markdown or plain-text document from the current buffer. */
+static void build_preview(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    const FileTab *tab = workspace->active;
+    if (!tab) return;
+    const char *text = tab->editable ? tab->content : tab->original;
+    if (tab->markdown && text) zist_markdown_draw(&workspace->markdown, text);
+    else if (text && *text) {
+        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-ws-source-text"});
+        if (label) ca_set_text(label, text);
+    }
+}
+
+/** Update the dirty indicator and Save control without remounting the text input. */
+static void update_dirty(Zist_FileWorkspace *workspace)
+{
+    if (workspace->active_tab_label)
+        ca_set_text(workspace->active_tab_label, workspace->active->dirty ? "●" : "");
+    if (workspace->save_button)
+        ca_set_disabled(workspace->save_button, !workspace->active->dirty);
+}
+
+/** Update the status and controls after a file's source buffer changes. */
+static void record_change(FileTab *tab)
+{
+    Zist_FileWorkspace *workspace = tab->workspace;
+    bool clear_alert = tab->status || workspace->confirm_close;
+    tab->dirty = !unchanged(tab);
+    tab->status = NULL;
+    if (workspace->active == tab) {
+        workspace->confirm_close = false;
+        update_dirty(workspace);
+        if (clear_alert) update_alerts(workspace);
+    } else ca_div_invalidate(workspace->tabs);
+}
+
+/** Retain the changed text from the plain-text source input. */
+static void content_changed(Ca_TextInput *input, void *context)
+{
+    FileTab *tab = context;
+    Zist_FileWorkspace *workspace = tab->workspace;
+    if (workspace->active != tab) return;
+    char *copy = copy_text(ca_input_text(input));
+    if (!copy) {
+        tab->status = "Could not retain this edit";
+        ca_set_text(input, tab->content);
+        update_alerts(workspace);
+        return;
+    }
+    free(tab->content);
+    tab->content = copy;
+    record_change(tab);
+}
+
+/** Save an edited text buffer after checking for changes on disk. */
+static void save_tab(FileTab *tab)
+{
+    if (!tab || !tab->editable || !tab->dirty) return;
+    Zist_FileWorkspace *workspace = tab->workspace;
+    char *encoded = disk_text(tab);
+    if (!encoded || strlen(encoded) > ZIST_DOCUMENT_LIMIT) {
+        free(encoded);
+        tab->status = "Could not save within the 16 KiB editor limit";
+    } else {
+        Zist_Project project = {.root = tab->root};
+        if (zist_project_save_file(&project, tab->path, tab->canonical, tab->original, encoded, &tab->status)) {
+            free(tab->original);
+            tab->original = encoded;
+            tab->dirty = false;
+            tab->note = NULL;
+            if (workspace->active == tab) workspace->confirm_close = false;
+        } else free(encoded);
+    }
+    if (workspace->active == tab) {
+        update_dirty(workspace);
+        update_alerts(workspace);
+    } else ca_div_invalidate(workspace->tabs);
+}
+
+/** Save the active file, using a current browser snapshot when applicable. */
+static void save_file(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_FileWorkspace *workspace = context;
+    FileTab *tab = workspace->active;
+    if (!tab) return;
+    if (tab->editor_loaded && !workspace->editor_failed &&
+        zist_document_editor_snapshot(workspace->document_editor, tab->id, ZIST_DOC_SAVE))
+        return;
+    save_tab(tab);
+}
+
+/** Close the given tab and pick an adjacent remaining tab if it was active. */
+static void remove_tab(FileTab *tab)
+{
+    Zist_FileWorkspace *workspace = tab->workspace;
+    FileTab **tabs = workspace->open_tabs.data;
+    size_t index = 0;
+    while (index < workspace->open_tabs.count && tabs[index] != tab) ++index;
+    if (index == workspace->open_tabs.count) return;
+    if (workspace->active == tab) {
+        FileTab *next = index + 1 < workspace->open_tabs.count ? tabs[index + 1] :
+                        index > 0 ? tabs[index - 1] : NULL;
+        activate(workspace, next);
+    }
+    ca_dyn_array_erase(&workspace->open_tabs, index, 1);
+    if (tab->editor_loaded) zist_document_editor_drop(workspace->document_editor, tab->id);
+    tab->retired_next = workspace->retired;
+    workspace->retired = tab;
+    ca_div_invalidate(workspace->tabs);
+}
+
+/** Close a synchronized tab or keep it open for a discard decision. */
+static void close_synced_tab(FileTab *tab)
+{
+    if (!tab->dirty) {
+        remove_tab(tab);
+        return;
+    }
+    Zist_FileWorkspace *workspace = tab->workspace;
+    activate(workspace, tab);
+    workspace->confirm_close = true;
+    update_alerts(workspace);
+}
+
+/** Check the latest browser text before closing a seemingly clean tab. */
+static void close_tab(Ca_Button *button, void *context)
+{
+    (void)button;
+    FileTab *tab = context;
+    if (tab->editable && !tab->dirty && tab->editor_loaded && !tab->workspace->editor_failed &&
+        zist_document_editor_snapshot(tab->workspace->document_editor, tab->id, ZIST_DOC_CLOSE_TAB)) return;
+    close_synced_tab(tab);
+}
+
+/** Discard the active buffer after an explicit confirmation. */
+static void discard_file(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_FileWorkspace *workspace = context;
+    if (workspace->confirm_close && workspace->active) remove_tab(workspace->active);
+}
+
+/** Return to the current buffer and clear the close confirmation. */
+static void cancel_close(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_FileWorkspace *workspace = context;
+    workspace->confirm_close = false;
+    update_alerts(workspace);
+}
+
+/** Show a file status or the unsaved-changes action. */
+static void build_alerts(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    const FileTab *tab = workspace->active;
+    if (!tab) return;
+    const char *status = tab->status ? tab->status : workspace->confirm_close ? "Unsaved changes" : tab->note;
+    if (!status) return;
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-alert"});
+    ca_text(&(Ca_TextDesc){.text = status, .wrap = true, .style = "zist-ws-alert-text"});
+    if (workspace->confirm_close) {
+        ca_btn_begin(&(Ca_BtnDesc){.text = "Discard and close", .height = 24, .style = "zist-button",
+            .on_click = discard_file, .click_data = workspace});
+        ca_btn_end();
+        ca_btn_begin(&(Ca_BtnDesc){.text = "Keep editing", .height = 24, .style = "zist-button",
+            .on_click = cancel_close, .click_data = workspace});
+        ca_btn_end();
+    }
+    ca_div_end();
+}
+
+/** Build the active file's controls and status strip. */
+static void build_header(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    FileTab *tab = workspace->active;
+    workspace->alerts = NULL;
+    workspace->save_button = NULL;
+    if (!tab) return;
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tools"});
+    ca_text(&(Ca_TextDesc){.text = tab->path, .style = "zist-ws-path"});
+    if (tab->editable) {
+        workspace->save_button = ca_btn_begin(&(Ca_BtnDesc){.text = "Save", .height = 25,
+            .style = "zist-button", .disabled = !tab->dirty, .on_click = save_file, .click_data = workspace});
+        ca_btn_end();
+    }
+    ca_div_end();
+    workspace->alerts = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .inline_style = "flex-shrink: 0;"});
+    ca_div_end();
+    if (workspace->alerts) ca_div_set_builder(workspace->alerts, build_alerts, workspace);
+}
+
+/** Build continuous native text editing or the read-only file viewer. */
+static void build_file(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    FileTab *tab = workspace->active;
+    zist_markdown_clear(&workspace->markdown);
+    if (!tab || !tab->original) return;
+    if (tab->editable) {
+        ca_reconcile_key(tab->canonical);
+        ca_input(&(Ca_InputDesc){.text = tab->content, .multiline = true, .max_length = ZIST_DOCUMENT_LIMIT,
+            .style = "zist-ws-input", .on_change = content_changed, .change_data = tab});
+    } else {
+        ca_reconcile_key(tab->canonical ? tab->canonical : tab->path);
+        Ca_Div *view = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-scroll"});
+        ca_div_end();
+        if (view) ca_div_set_builder(view, build_preview, workspace);
+    }
+}
+
+/** Fall back to the native text editor when the embedded surface is unavailable. */
+static void editor_failed(Zist_FileWorkspace *workspace)
+{
+    workspace->editor_failed = true;
+    workspace->startup_deadline = 0;
+    workspace->pending_window = 0;
+    if (workspace->active && workspace->active->original) {
+        ca_div_invalidate(workspace->header);
+        ca_div_invalidate(workspace->body);
+    }
+    refresh_editor(workspace);
+}
+
+/** Load the isolated editing page on first use and keep it mounted across tab changes. */
+static void build_editor_page(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    if (!zist_document_editor_mount(workspace->document_editor)) editor_failed(workspace);
+}
+
+/** Display the shared editor for text files and retain the native fallback. */
+static void refresh_editor(Zist_FileWorkspace *workspace)
+{
+    FileTab *tab = workspace->active;
+    bool show = tab && tab->original && !workspace->editor_failed;
+    if (show && !workspace->editor_started) {
+        workspace->editor_started = true;
+        workspace->startup_deadline = uv_hrtime() + 5000000000ULL;
+        ca_instance_request_frame_after(workspace->instance, 5);
+        if (!ca_div_set_builder(workspace->editor_page, build_editor_page, workspace))
+            editor_failed(workspace);
+        show = !workspace->editor_failed;
+    }
+    if (tab && tab->editable && workspace->editor_failed && !tab->status)
+        tab->status = "Using the native plain-text editor";
+    ca_set_hidden(workspace->editor_page, !show);
+    ca_set_hidden(workspace->body, show);
+    if (show && zist_document_editor_ready(workspace->document_editor)) {
+        if (zist_document_editor_open(workspace->document_editor, tab->id,
+                                      zist_project_basename(tab->path),
+                                      tab->editable ? tab->content : tab->original, tab->markdown, !tab->editable)) {
+            tab->editor_loaded = true;
+            if (tab->editable) workspace->last_editor_id = tab->id;
+        } else editor_failed(workspace);
+    }
+}
+
+/** Match a browser document ID to an open native file tab. */
+static FileTab *find_tab_by_id(const Zist_FileWorkspace *workspace, uint32_t id)
+{
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        if (tabs[i]->id == id) return tabs[i];
+    }
+    return NULL;
+}
+
+/** Reconcile a browser edit, link, or action with its owning file tab. */
+static void document_event(Zist_DocumentEvent event, uint32_t id, const char *text, bool wiki, void *context)
+{
+    Zist_FileWorkspace *workspace = context;
+    if (workspace->editor_failed) return;
+    if (event == ZIST_DOC_FAILED) {
+        editor_failed(workspace);
+        return;
+    }
+    if (event == ZIST_DOC_READY) {
+        workspace->startup_deadline = 0;
+        refresh_editor(workspace);
+        return;
+    }
+    FileTab *tab = find_tab_by_id(workspace, id);
+    if (!tab || !tab->editor_loaded) return;
+    if (event == ZIST_DOC_LINK) {
+        if (tab->markdown && workspace->active == tab) follow_link(text, wiki, workspace);
+        return;
+    }
+    if (event == ZIST_DOC_IMAGE) {
+        if (tab->markdown) serve_image(tab, text, wiki);
+        return;
+    }
+    if (!tab->editable) {
+        if (event == ZIST_DOC_CLOSE_TAB) close_synced_tab(tab);
+        return;
+    }
+    if (strcmp(tab->content, text)) {
+        char *content = copy_text(text);
+        if (!content) {
+            tab->status = "Could not retain this edit";
+            if (workspace->active == tab) update_alerts(workspace);
+            return;
+        }
+        free(tab->content);
+        tab->content = content;
+        record_change(tab);
+    }
+    if (event == ZIST_DOC_SAVE) save_tab(tab);
+    if (event == ZIST_DOC_CLOSE_TAB) close_synced_tab(tab);
+    if (event == ZIST_DOC_CLOSE_WINDOW && workspace->pending_window == id) {
+        workspace->pending_window = 0;
+        workspace->close_verified = true;
+        ca_window_close(workspace->window);
+    }
+}
+
+/** Fit the file body to the space below its measured controls. */
+static void resize_file_body(void *context)
+{
+    Zist_FileWorkspace *workspace = context;
+    ca_signal_get(ca_div_size_signal(workspace->files));
+    ca_signal_get(ca_div_size_signal(workspace->header));
+    float width = ca_div_get_layout_width(workspace->files);
+    float height = ca_div_get_layout_height(workspace->files);
+    float top = ca_div_get_layout_height(workspace->header);
+    if (width > 0 && height > top) {
+        ca_div_set_absolute_rect(workspace->body, 0, top, width, height - top);
+        ca_div_set_absolute_rect(workspace->editor_page, 0, top, width, height - top);
+    }
+}
+
+/** Activate the clicked open file. */
+static void show_file(Ca_Button *button, void *context)
+{
+    (void)button;
+    FileTab *tab = context;
+    activate(tab->workspace, tab);
+}
+
+/** Return to the pinned workflow graph. */
+static void show_graph(Ca_Button *button, void *context)
+{
+    (void)button;
+    zist_file_workspace_show_graph(context);
+}
+
+/** Build the pinned Graph tab and one tab for each open file. */
+static void build_tabs(Ca_Div *pane, void *context)
+{
+    (void)pane;
+    Zist_FileWorkspace *workspace = context;
+    while (workspace->retired) {
+        FileTab *tab = workspace->retired;
+        workspace->retired = tab->retired_next;
+        free_tab(tab);
+    }
+    workspace->active_tab_label = NULL;
+    ca_div_begin(&(Ca_DivDesc){.style = workspace->active ? "zist-ws-tab" : "zist-ws-tab active"});
+    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_OCT_GIT_BRANCH "  Graph", .height = 25,
+        .style = "zist-ws-tab-btn", .on_click = show_graph, .click_data = workspace});
+    ca_btn_end();
+    ca_div_end();
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        FileTab *tab = tabs[i];
+        bool active = tab == workspace->active;
+        ca_div_begin(&(Ca_DivDesc){.style = active ? "zist-ws-tab active" : "zist-ws-tab"});
+        Ca_Button *tab_button = ca_btn_begin(&(Ca_BtnDesc){.height = 25,
+            .text = zist_project_basename(tab->path), .style = "zist-ws-tab-btn",
+            .on_click = show_file, .click_data = tab});
+        ca_btn_end();
+        ca_tooltip_for_widget(tab_button, &(Ca_TooltipDesc){.text = tab->canonical ? tab->canonical : tab->path});
+        Ca_Label *dirty = ca_text(&(Ca_TextDesc){.text = tab->dirty ? "●" : "", .style = "zist-ws-alert-text"});
+        if (active) workspace->active_tab_label = dirty;
+        ca_btn_begin(&(Ca_BtnDesc){.text = "×", .height = 25, .style = "zist-ws-tab-btn",
+            .on_click = close_tab, .click_data = tab});
+        ca_btn_end();
+        ca_div_end();
+    }
+}
+
+Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window, Ca_Div *graph, Ca_Div *tabs)
+{
+    if (!graph || !tabs) return NULL;
+    Zist_FileWorkspace *workspace = calloc(1, sizeof(*workspace));
+    if (!workspace) return NULL;
+    ca_dyn_array_init(&workspace->open_tabs, sizeof(FileTab *));
+    workspace->instance = instance;
+    workspace->window = window;
+    workspace->editor_failed = !ca_webview_supported();
+    workspace->document_editor = zist_document_editor_create(window, document_event, workspace);
+    if (!workspace->document_editor) {
+        zist_file_workspace_destroy(workspace);
+        return NULL;
+    }
+    workspace->graph = graph;
+    workspace->tabs = tabs;
+    workspace->markdown = (Zist_Markdown){.open = follow_link, .context = workspace};
+    workspace->files = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-file", .hidden = true});
+    workspace->header = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-header"});
+    ca_div_end();
+    workspace->body = ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-body"});
+    ca_div_end();
+    workspace->editor_page = ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-body", .hidden = true});
+    ca_div_end();
+    ca_div_end();
+    if (!workspace->files || !workspace->header || !workspace->body || !workspace->editor_page ||
+        !ca_div_set_builder(workspace->header, build_header, workspace) ||
+        !ca_div_set_builder(workspace->body, build_file, workspace) ||
+        !ca_div_set_builder(tabs, build_tabs, workspace)) {
+        zist_file_workspace_destroy(workspace);
+        return NULL;
+    }
+    ca_effect(instance, resize_file_body, workspace);
+    return workspace;
+}
+
+bool zist_file_workspace_graph_active(const Zist_FileWorkspace *workspace)
+{
+    return !workspace->active;
+}
+
+void zist_file_workspace_show_graph(Zist_FileWorkspace *workspace)
+{
+    activate(workspace, NULL);
+}
+
+void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event)
+{
+#ifdef __APPLE__
+    const int primary = CA_MOD_SUPER;
+#else
+    const int primary = CA_MOD_CONTROL;
+#endif
+    FileTab *tab = workspace->active;
+    if (!tab || event->key.action != CA_PRESS) return;
+    if (!(event->key.mods & primary)) return;
+    if (event->key.key == CA_KEY_S) save_file(NULL, workspace);
+    if (event->key.key == CA_KEY_W) close_tab(NULL, tab);
+}
+
+void zist_file_workspace_tick(Zist_FileWorkspace *workspace)
+{
+    uint64_t now = uv_hrtime();
+    if (workspace->startup_deadline && now >= workspace->startup_deadline) editor_failed(workspace);
+    if (workspace->pending_window && now >= workspace->close_deadline) {
+        workspace->pending_window = 0;
+        if (workspace->active) {
+            workspace->active->status = "The editor is still syncing";
+            update_alerts(workspace);
+        }
+    }
+}
+
+bool zist_file_workspace_can_close(Zist_FileWorkspace *workspace)
+{
+    if (!workspace) return true;
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        if (tabs[i]->dirty) {
+            workspace->close_verified = false;
+            close_synced_tab(tabs[i]);
+            return false;
+        }
+    }
+    if (workspace->close_verified) {
+        workspace->close_verified = false;
+        return true;
+    }
+    if (workspace->pending_window) return false;
+    FileTab *active = find_tab_by_id(workspace, workspace->last_editor_id);
+    if (active && active->editor_loaded && !workspace->editor_failed &&
+        zist_document_editor_snapshot(workspace->document_editor, active->id, ZIST_DOC_CLOSE_WINDOW)) {
+        workspace->pending_window = active->id;
+        workspace->close_deadline = uv_hrtime() + 2000000000ULL;
+        ca_instance_request_frame_after(workspace->instance, 2);
+        return false;
+    }
+    return true;
+}
+
+void zist_file_workspace_destroy(Zist_FileWorkspace *workspace)
+{
+    if (!workspace) return;
+    zist_document_editor_destroy(workspace->document_editor);
+    zist_markdown_clear(&workspace->markdown);
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) free_tab(tabs[i]);
+    while (workspace->retired) {
+        FileTab *tab = workspace->retired;
+        workspace->retired = tab->retired_next;
+        free_tab(tab);
+    }
+    ca_dyn_array_destroy(&workspace->open_tabs);
+    free(workspace);
+}

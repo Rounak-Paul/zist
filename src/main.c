@@ -10,6 +10,14 @@
 #include <shellapi.h>
 #endif
 
+/** Veto the window close while any central file contains unsaved edits. */
+static bool editor_close_request(Ca_Window *window, void *context)
+{
+    (void)window;
+    Zist_Editor *const *editor = context;
+    return zist_editor_can_close(*editor);
+}
+
 /** Open Zist for the selected directory and run its native event loop. */
 static int run_editor(const char *directory)
 {
@@ -21,12 +29,15 @@ static int run_editor(const char *directory)
         return EXIT_FAILURE;
     }
 
+    Zist_Editor *editor = NULL;
     Ca_Window *window = ca_window_create(instance, &(Ca_WindowDesc){
         .title = "Zist",
         .width = 1120,
         .height = 700,
-        .native_frame = true,
+        .native_frame = false,
         .resizable = true,
+        .on_close_request = editor_close_request,
+        .on_close_data = &editor,
     });
     if (!window) {
         fputs("zist: could not open the window\n", stderr);
@@ -34,7 +45,7 @@ static int run_editor(const char *directory)
         return EXIT_FAILURE;
     }
 
-    Zist_Editor *editor = zist_editor_open(instance, window, directory);
+    editor = zist_editor_open(instance, window, directory);
     if (!editor) {
         fputs("zist: could not open the project editor\n", stderr);
         ca_instance_destroy(instance);

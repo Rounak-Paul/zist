@@ -7,3 +7,6 @@
 [submodule "vendors/yyjson"]
 	path = vendors/yyjson
 	url = https://github.com/ibireme/yyjson.git
+[submodule "vendors/md4c"]
+	path = vendors/md4c
+	url = https://github.com/mity/md4c.git

@@ -1,0 +1,6 @@
+file(READ "${INPUT}" html HEX)
+string(REGEX MATCHALL "[0-9a-f][0-9a-f]" bytes "${html}")
+set(header "static const unsigned char zist_document_html[] = {\n")
+string(JOIN ",0x" data ${bytes})
+string(REGEX REPLACE "((0x[0-9a-f][0-9a-f],){20})" "\\1\n" data "0x${data},")
+file(WRITE "${OUTPUT}" "${header}${data}0\n};\n")

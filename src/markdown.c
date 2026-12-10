@@ -1,0 +1,298 @@
+#include "markdown.h"
+
+#include <causality.h>
+#include <entity.h>
+#include <md4c.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+const char zist_markdown_css[] =
+    ".zist-md-flow { width: 100%; flex-wrap: wrap; align-items: center; }"
+    ".zist-md-text { max-width: 100%; color: #cee2da; font-size: 15px; }"
+    ".zist-md-text.bold { font-weight: bold; }"
+    ".zist-md-text.italic { font-style: italic; }"
+    ".zist-md-text.strike { text-decoration: line-through; }"
+    ".zist-md-text.code { color: #efd49c; background: #213032; }"
+    ".zist-md-text.title1 { font-size: 30px; }"
+    ".zist-md-text.title2 { font-size: 24px; }"
+    ".zist-md-text.title3 { font-size: 19px; }"
+    ".zist-md-text.title4 { font-size: 16px; }"
+    ".zist-md-text.column-title { color: #a9dbc0; }"
+    ".zist-md-stack { width: 100%; gap: 7px; }"
+    ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; background: #192527;"
+        " border-left: 2px solid #62937e; }"
+    ".zist-md-list { width: 100%; padding-left: 14px; gap: 3px; }"
+    ".zist-md-item { width: 100%; gap: 6px; }"
+    ".zist-md-code { width: 100%; padding: 10px; background: #101b1e; border: 1px solid #2b4142; }"
+    ".zist-md-code-text { width: 100%; font-size: 13px; color: #d8dfb9; }"
+    ".zist-md-rule { width: 100%; height: 1px; background: #3a5451; }"
+    ".zist-md-table { width: 100%; border: 1px solid #304645; }"
+    ".zist-md-row { width: 100%; border-bottom: 1px solid #304645; }"
+    ".zist-md-cell { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-wrap: wrap;"
+        " padding: 5px 7px; border-right: 1px solid #304645; }"
+    ".zist-md-link { max-width: 100%; color: #9fddc2; background: transparent; padding: 0px;"
+        " border-width: 0px; border-radius: 0px; font-size: 15px; }"
+    ".zist-md-link:hover { color: #ecfff5; background: #263d36; }";
+
+struct Zist_MarkdownLink {
+    Zist_MarkdownLink *next;
+    Zist_Markdown *view;
+    bool wiki;
+    char target[];
+};
+
+typedef struct {
+    MD_BLOCKTYPE type;
+    unsigned ordinal;
+    bool has_box;
+} MarkdownBlock;
+
+typedef struct {
+    Zist_Markdown *view;
+    MarkdownBlock blocks[128];
+    size_t depth;
+    char *text;
+    size_t length, capacity;
+    unsigned heading, bold, italic, strike, inline_code;
+    bool in_code, column_title;
+    Zist_MarkdownLink *link;
+} MarkdownDraw;
+
+/** Follow the clicked link through the owning workspace. */
+static void open_link(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_MarkdownLink *link = context;
+    link->view->open(link->target, link->wiki, link->view->context);
+}
+
+void zist_markdown_clear(Zist_Markdown *view)
+{
+    while (view->links) {
+        Zist_MarkdownLink *link = view->links;
+        view->links = link->next;
+        free(link);
+    }
+}
+
+/** Emit the accumulated text with its current inline and block styles. */
+static void flush_text(MarkdownDraw *draw)
+{
+    if (!draw->length) return;
+    draw->text[draw->length] = '\0';
+    if (draw->link) {
+        Ca_Button *button = ca_btn_begin(&(Ca_BtnDesc){.style = "zist-md-link",
+            .on_click = open_link, .click_data = draw->link});
+        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-md-text"});
+        if (label) ca_set_text(label, draw->text);
+        ca_btn_end();
+        if (button) ca_tooltip_for_widget(button, &(Ca_TooltipDesc){.text = draw->link->target});
+    } else {
+        static const char *const headings[] = {"", " title1", " title2", " title3", " title4"};
+        char style[88];
+        snprintf(style, sizeof(style), "zist-md-text%s%s%s%s%s%s",
+            draw->bold || draw->heading ? " bold" : "", draw->italic ? " italic" : "",
+            draw->strike ? " strike" : "", draw->inline_code ? " code" : "",
+            headings[draw->heading > 4 ? 4 : draw->heading],
+            draw->column_title ? " column-title" : "");
+        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true,
+            .style = draw->in_code ? "zist-md-code-text" : style});
+        if (label) ca_set_text(label, draw->text);
+    }
+    draw->length = 0;
+}
+
+/** Append one parser fragment, or abort parsing if it exceeds the source-sized buffer. */
+static int append_text(MarkdownDraw *draw, const char *text, size_t length)
+{
+    if (length > draw->capacity - draw->length) return 1;
+    memcpy(draw->text + draw->length, text, length);
+    draw->length += length;
+    return 0;
+}
+
+/** Append a Unicode scalar from the Markdown entity table or numeric syntax. */
+static int append_scalar(MarkdownDraw *draw, unsigned scalar)
+{
+    if (!scalar || scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF)) scalar = 0xFFFD;
+    char bytes[4];
+    if (scalar < 0x80) {
+        bytes[0] = (char)scalar;
+        return append_text(draw, bytes, 1);
+    }
+    size_t length = scalar < 0x800 ? 2 : scalar < 0x10000 ? 3 : 4;
+    for (size_t i = length; i > 1; --i) {
+        bytes[i - 1] = (char)(0x80 | (scalar & 0x3F));
+        scalar >>= 6;
+    }
+    static const unsigned prefix[] = {0, 0, 0xC0, 0xE0, 0xF0};
+    bytes[0] = (char)(prefix[length] | scalar);
+    return append_text(draw, bytes, length);
+}
+
+/** Decode a recognized entity and leave unknown entities literal. */
+static int render_entity(MarkdownDraw *draw, const char *text, size_t length)
+{
+    if (length > 3 && text[1] == '#' && length < 16) {
+        char value[16];
+        memcpy(value, text + 2, length - 3);
+        value[length - 3] = '\0';
+        bool hex = value[0] == 'x' || value[0] == 'X';
+        return append_scalar(draw, (unsigned)strtoul(value + hex, NULL, hex ? 16 : 10));
+    }
+    const ENTITY *entity = entity_lookup(text, length);
+    if (!entity) return append_text(draw, text, length);
+    int result = append_scalar(draw, entity->codepoints[0]);
+    return result || (entity->codepoints[1] && append_scalar(draw, entity->codepoints[1]));
+}
+
+/** Mount native containers, headings, lists, and table cells for parser blocks. */
+static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
+{
+    MarkdownDraw *draw = context;
+    flush_text(draw);
+    if (draw->depth == sizeof(draw->blocks) / sizeof(draw->blocks[0])) return 1;
+    MarkdownBlock *parent = draw->depth ? &draw->blocks[draw->depth - 1] : NULL;
+    MarkdownBlock *block = &draw->blocks[draw->depth++];
+    *block = (MarkdownBlock){.type = type};
+    const char *style = NULL;
+    int direction = CA_VERTICAL;
+    switch (type) {
+    case MD_BLOCK_DOC: style = "zist-md-stack"; break;
+    case MD_BLOCK_QUOTE: style = "zist-md-quote"; break;
+    case MD_BLOCK_UL: style = "zist-md-list"; break;
+    case MD_BLOCK_OL:
+        block->ordinal = ((MD_BLOCK_OL_DETAIL *)detail)->start;
+        style = "zist-md-list";
+        break;
+    case MD_BLOCK_LI: style = "zist-md-item"; direction = CA_HORIZONTAL; break;
+    case MD_BLOCK_H:
+        draw->heading = ((MD_BLOCK_H_DETAIL *)detail)->level;
+        style = "zist-md-flow"; direction = CA_HORIZONTAL; break;
+    case MD_BLOCK_P: style = "zist-md-flow"; direction = CA_HORIZONTAL; break;
+    case MD_BLOCK_CODE: style = "zist-md-code"; draw->in_code = true; break;
+    case MD_BLOCK_TABLE: style = "zist-md-table"; break;
+    case MD_BLOCK_TR: style = "zist-md-row"; direction = CA_HORIZONTAL; break;
+    case MD_BLOCK_TH: draw->column_title = true; /* fall through */
+    case MD_BLOCK_TD: style = "zist-md-cell"; direction = CA_HORIZONTAL; break;
+    case MD_BLOCK_HR:
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-md-rule"});
+        ca_div_end();
+        break;
+    default: break;
+    }
+    if (style) {
+        if (!ca_div_begin(&(Ca_DivDesc){.direction = direction, .style = style})) return 1;
+        block->has_box = true;
+    }
+    if (type == MD_BLOCK_LI) {
+        const MD_BLOCK_LI_DETAIL *item = detail;
+        char marker[24] = "•";
+        if (item->is_task) snprintf(marker, sizeof(marker), "%s", item->task_mark == ' ' ? "☐" : "☑");
+        else if (parent && parent->type == MD_BLOCK_OL)
+            snprintf(marker, sizeof(marker), "%u.", parent->ordinal++);
+        ca_text(&(Ca_TextDesc){.text = marker, .style = "zist-md-text"});
+        if (!ca_div_begin(&(Ca_DivDesc){.style = "zist-md-flow",
+            .inline_style = "width: auto; min-width: 0px; flex-grow: 1;"})) return 1;
+        if (draw->depth == sizeof(draw->blocks) / sizeof(draw->blocks[0])) {
+            ca_div_end();
+            return 1;
+        }
+        draw->blocks[draw->depth++] = (MarkdownBlock){.has_box = true};
+    }
+    return 0;
+}
+
+/** Finish a block and reset any block-specific text style. */
+static int leave_block(MD_BLOCKTYPE type, void *detail, void *context)
+{
+    (void)detail;
+    MarkdownDraw *draw = context;
+    if (type == MD_BLOCK_CODE) {
+        if (draw->length && draw->text[draw->length - 1] == '\n') --draw->length;
+    }
+    flush_text(draw);
+    if (type == MD_BLOCK_CODE) draw->in_code = false;
+    if (type == MD_BLOCK_LI && draw->blocks[--draw->depth].has_box) ca_div_end();
+    if (draw->blocks[--draw->depth].has_box) ca_div_end();
+    if (type == MD_BLOCK_H) draw->heading = 0;
+    if (type == MD_BLOCK_TH) draw->column_title = false;
+    return 0;
+}
+
+/** Enter or leave an inline formatting span. Links retain their whole label. */
+static int format_span(MD_SPANTYPE type, void *detail, MarkdownDraw *draw, bool entering)
+{
+    bool link = type == MD_SPAN_A || type == MD_SPAN_WIKILINK;
+    if (!draw->link || (link && !entering)) flush_text(draw);
+    switch (type) {
+    case MD_SPAN_EM: entering ? ++draw->italic : --draw->italic; break;
+    case MD_SPAN_STRONG: entering ? ++draw->bold : --draw->bold; break;
+    case MD_SPAN_DEL: entering ? ++draw->strike : --draw->strike; break;
+    case MD_SPAN_CODE: entering ? ++draw->inline_code : --draw->inline_code; break;
+    case MD_SPAN_A:
+    case MD_SPAN_WIKILINK:
+        if (entering) {
+            bool wiki = type == MD_SPAN_WIKILINK;
+            const MD_ATTRIBUTE *target = wiki ? &((MD_SPAN_WIKILINK_DETAIL *)detail)->target :
+                                                &((MD_SPAN_A_DETAIL *)detail)->href;
+            if (!target->size) break;
+            Zist_MarkdownLink *link = malloc(sizeof(*link) + target->size + 1);
+            if (!link) return 1;
+            *link = (Zist_MarkdownLink){.next = draw->view->links, .view = draw->view, .wiki = wiki};
+            memcpy(link->target, target->text, target->size);
+            link->target[target->size] = '\0';
+            draw->link = draw->view->links = link;
+        } else draw->link = NULL;
+        break;
+    default: break;
+    }
+    return 0;
+}
+
+/** Begin a parser inline span. */
+static int enter_span(MD_SPANTYPE type, void *detail, void *context)
+{
+    return format_span(type, detail, context, true);
+}
+
+/** End a parser inline span. */
+static int leave_span(MD_SPANTYPE type, void *detail, void *context)
+{
+    return format_span(type, detail, context, false);
+}
+
+/** Collect normal and formatted text fragments before emitting native widgets. */
+static int render_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *context)
+{
+    MarkdownDraw *draw = context;
+    if (type == MD_TEXT_ENTITY) return render_entity(draw, text, size);
+    if (type == MD_TEXT_SOFTBR) return append_text(draw, " ", 1);
+    if (type == MD_TEXT_BR && !draw->link) {
+        flush_text(draw);
+        ca_div_begin(&(Ca_DivDesc){.height = 0.1f, .inline_style = "width: 100%; flex-shrink: 0;"});
+        ca_div_end();
+        return 0;
+    }
+    return append_text(draw, text, size);
+}
+
+void zist_markdown_draw(Zist_Markdown *view, const char *source)
+{
+    size_t length = strlen(source);
+    MarkdownDraw draw = {.view = view, .text = malloc(length + 1), .capacity = length};
+    if (!draw.text) return;
+    MD_PARSER parser = {
+        .flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_WIKILINKS,
+        .enter_block = enter_block, .leave_block = leave_block,
+        .enter_span = enter_span, .leave_span = leave_span, .text = render_text,
+    };
+    int result = md_parse(source, (MD_SIZE)length, &parser, &draw);
+    while (draw.depth) {
+        if (draw.blocks[--draw.depth].has_box) ca_div_end();
+    }
+    free(draw.text);
+    if (result) ca_text(&(Ca_TextDesc){.text = "Could not render all Markdown. Open Source to view the file.",
+        .wrap = true, .style = "zist-md-text"});
+}
