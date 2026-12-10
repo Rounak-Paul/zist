@@ -79,12 +79,28 @@ typedef struct {
 /** Receive one normalized event on the polling thread. Defer closing the agent until polling returns. */
 typedef void (*Zist_AgentObserver)(const Zist_AgentEvent *event, void *context);
 
+typedef enum { ZIST_PROVIDER_CLAUDE, ZIST_PROVIDER_CODEX, ZIST_PROVIDER_COUNT } Zist_AgentProvider;
+
+/** Tool permissions granted to a session. Requests outside READ are routed to the observer as approvals. */
+typedef enum {
+    ZIST_ACCESS_NONE,  /* No tools. */
+    ZIST_ACCESS_READ,  /* Read-only tools; anything else is denied automatically. */
+    ZIST_ACCESS_ASK,   /* Workspace writes and commands each need approval. */
+    ZIST_ACCESS_EDIT,  /* File edits are accepted; commands still need approval. */
+    ZIST_ACCESS_COUNT
+} Zist_AgentAccess;
+
 typedef struct {
     const char *directory;
     const char *resume_id;
     const char *model;
-    bool read_only;
+    Zist_AgentAccess access;
+    bool isolated;      /* Ignore the CLI's project and user instructions, hooks, skills, and MCP servers. */
+    bool usage_report;  /* Fetch the account usage report after connecting. */
 } Zist_AgentOptions;
+
+/** Return the provider's display name. */
+const char *zist_agent_provider_name(Zist_AgentProvider provider);
 
 /** Open the CLI at executable with optional workspace, resume ID and model; start observing events. */
 Zist_Agent *zist_agent_open(const Zist_AgentDriver *driver, const char *executable,

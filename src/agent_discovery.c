@@ -31,11 +31,12 @@ typedef struct {
     const char *name;
     const PathChar *command;
     const Zist_AgentDriver *driver;
+    Zist_AgentProvider provider;
 } AgentProvider;
 
 static const AgentProvider providers[] = {
-    {"Codex", PATH_TEXT("codex"), &zist_codex_driver},
-    {"Claude Code", PATH_TEXT("claude"), &zist_claude_driver},
+    {"Codex", PATH_TEXT("codex"), &zist_codex_driver, ZIST_PROVIDER_CODEX},
+    {"Claude Code", PATH_TEXT("claude"), &zist_claude_driver, ZIST_PROVIDER_CLAUDE},
 };
 
 /** Check for an executable file at path, following normal OS link resolution. */
@@ -165,7 +166,23 @@ static char *search_user_directories(const PathChar *command)
 #endif
 }
 
-size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context)
+/** Search PATH, per-user, and platform installation directories for one provider's command. */
+static char *locate(const AgentProvider *provider, const PathChar *path)
+{
+    char *executable = search_path(path, provider->command);
+    if (!executable) executable = search_user_directories(provider->command);
+#ifndef _WIN32
+    if (!executable) executable = search_path(
+#ifdef __APPLE__
+        "/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:"
+#endif
+        "/usr/local/bin:/usr/bin", provider->command);
+#endif
+    return executable;
+}
+
+/** Visit installed providers, optionally only the requested one, and return the match count. */
+static size_t discover(const AgentProvider *only, Zist_AgentVisitor visitor, void *context)
 {
 #ifdef _WIN32
     DWORD path_size = GetEnvironmentVariableW(L"PATH", NULL, 0);
@@ -181,15 +198,8 @@ size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context)
     size_t count = 0;
     for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); ++i) {
         const AgentProvider *provider = &providers[i];
-        char *executable = search_path(path, provider->command);
-        if (!executable) executable = search_user_directories(provider->command);
-#ifndef _WIN32
-        if (!executable) executable = search_path(
-#ifdef __APPLE__
-            "/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:"
-#endif
-            "/usr/local/bin:/usr/bin", provider->command);
-#endif
+        if (only && only != provider) continue;
+        char *executable = locate(provider, path);
         if (executable) {
             if (visitor) visitor(provider->name, executable, provider->driver, context);
             free(executable);
@@ -200,4 +210,30 @@ size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context)
     free(path);
 #endif
     return count;
+}
+
+size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context)
+{
+    return discover(NULL, visitor, context);
+}
+
+/** Copy the first visited executable path into the caller's result. */
+static void keep_executable(const char *name, const char *executable, const Zist_AgentDriver *driver, void *context)
+{
+    (void)name;
+    Zist_AgentLocation *location = context;
+    char *copy = zist_agent_copy(executable);
+    if (!copy) return;
+    free(location->executable);
+    location->executable = copy;
+    location->driver = driver;
+}
+
+bool zist_locate_agent(Zist_AgentProvider provider, Zist_AgentLocation *location)
+{
+    *location = (Zist_AgentLocation){0};
+    for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); ++i) {
+        if (providers[i].provider == provider) discover(&providers[i], keep_executable, location);
+    }
+    return location->executable != NULL;
 }

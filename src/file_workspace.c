@@ -59,7 +59,15 @@ struct FileTab {
 struct Zist_FileWorkspace {
     Ca_Instance *instance;
     Ca_Window *window;
-    Ca_Div *tabs, *graph, *files, *header, *body, *alerts, *editor_page;
+    Ca_Div *tabs, *files, *header, *body, *alerts, *editor_page;
+    struct PinnedPage {
+        Zist_FileWorkspace *workspace;
+        Zist_WorkspacePage page;
+        size_t index;
+    } pages[ZIST_WORKSPACE_PAGE_LIMIT];
+    size_t page_count, page;
+    Zist_WorkspaceFileFn add_file;
+    void *add_context;
     Ca_Label *active_tab_label;
     Ca_Button *save_button;
     Ca_DynArray open_tabs;
@@ -95,7 +103,16 @@ static void free_tab(FileTab *tab)
     free(tab);
 }
 
-/** Refresh the file page without rebuilding the pinned graph. */
+/** Show the active pinned page or the file page, leaving the others mounted but hidden. */
+static void show_active(Zist_FileWorkspace *workspace)
+{
+    for (size_t i = 0; i < workspace->page_count; ++i) {
+        ca_set_hidden(workspace->pages[i].page.div, workspace->active || i != workspace->page);
+    }
+    ca_set_hidden(workspace->files, workspace->active == NULL);
+}
+
+/** Refresh the file page without rebuilding the pinned pages. */
 static void activate(Zist_FileWorkspace *workspace, FileTab *tab)
 {
     if (workspace->active == tab) return;
@@ -104,8 +121,7 @@ static void activate(Zist_FileWorkspace *workspace, FileTab *tab)
     workspace->alerts = NULL;
     workspace->save_button = NULL;
     workspace->active_tab_label = NULL;
-    ca_set_hidden(workspace->graph, tab != NULL);
-    ca_set_hidden(workspace->files, tab == NULL);
+    show_active(workspace);
     refresh_editor(workspace);
     ca_div_invalidate(workspace->tabs);
     ca_div_invalidate(workspace->header);
@@ -499,6 +515,18 @@ static void build_alerts(Ca_Div *pane, void *context)
     ca_div_end();
 }
 
+/** Offer the open file to the graph as a Document node. */
+static void add_open_file(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_FileWorkspace *workspace = context;
+    FileTab *tab = workspace->active;
+    if (!tab || !workspace->add_file) return;
+    tab->status = workspace->add_file(tab->root, tab->path, workspace->add_context) ?
+                  "Added to the graph as a Document node" : "Only files in the open project can be added to its graph";
+    update_alerts(workspace);
+}
+
 /** Build the active file's controls and status strip. */
 static void build_header(Ca_Div *pane, void *context)
 {
@@ -510,6 +538,12 @@ static void build_header(Ca_Div *pane, void *context)
     if (!tab) return;
     ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tools"});
     ca_text(&(Ca_TextDesc){.text = tab->path, .style = "zist-ws-path"});
+    if (workspace->add_file) {
+        Ca_Button *add = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_ADD "  Add to graph",
+            .style = "zist-button", .on_click = add_open_file, .click_data = workspace});
+        ca_btn_end();
+        ca_tooltip_for_widget(add, &(Ca_TooltipDesc){.text = "Use this file as context in the workflow"});
+    }
     if (tab->editable) {
         workspace->save_button = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_SAVE "  Save",
             .style = tab->dirty ? "zist-button" : "zist-button disabled", .disabled = !tab->dirty,
@@ -676,14 +710,15 @@ static void show_file(Ca_Button *button, void *context)
     activate(tab->workspace, tab);
 }
 
-/** Return to the pinned workflow graph. */
-static void show_graph(Ca_Button *button, void *context)
+/** Switch to the clicked pinned page. */
+static void show_pinned(Ca_Button *button, void *context)
 {
     (void)button;
-    zist_file_workspace_show_graph(context);
+    const struct PinnedPage *pinned = context;
+    zist_file_workspace_show_page(pinned->workspace, pinned->index);
 }
 
-/** Build the pinned Graph tab and one tab for each open file. */
+/** Build the pinned page tabs and one tab for each open file. */
 static void build_tabs(Ca_Div *pane, void *context)
 {
     (void)pane;
@@ -694,11 +729,14 @@ static void build_tabs(Ca_Div *pane, void *context)
         free_tab(tab);
     }
     workspace->active_tab_label = NULL;
-    ca_div_begin(&(Ca_DivDesc){.style = workspace->active ? "zist-ws-tab" : "zist-ws-tab active"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph",
-        .style = "zist-ws-tab-btn", .on_click = show_graph, .click_data = workspace});
-    ca_btn_end();
-    ca_div_end();
+    for (size_t i = 0; i < workspace->page_count; ++i) {
+        bool active = !workspace->active && workspace->page == i;
+        ca_div_begin(&(Ca_DivDesc){.style = active ? "zist-ws-tab active" : "zist-ws-tab"});
+        ca_btn_begin(&(Ca_BtnDesc){.text = workspace->pages[i].page.label, .style = "zist-ws-tab-btn",
+            .on_click = show_pinned, .click_data = &workspace->pages[i]});
+        ca_btn_end();
+        ca_div_end();
+    }
     FileTab **tabs = workspace->open_tabs.data;
     for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
         FileTab *tab = tabs[i];
@@ -723,11 +761,22 @@ static void build_tabs(Ca_Div *pane, void *context)
     }
 }
 
-Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window, Ca_Div *graph, Ca_Div *tabs)
+Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window,
+                                              const Zist_WorkspacePage *pages, size_t page_count, Ca_Div *tabs,
+                                              Zist_WorkspaceFileFn add_file, void *add_context)
 {
-    if (!graph || !tabs) return NULL;
+    if (!tabs || !page_count || page_count > ZIST_WORKSPACE_PAGE_LIMIT) return NULL;
+    for (size_t i = 0; i < page_count; ++i) {
+        if (!pages[i].div || !pages[i].label) return NULL;
+    }
     Zist_FileWorkspace *workspace = calloc(1, sizeof(*workspace));
     if (!workspace) return NULL;
+    for (size_t i = 0; i < page_count; ++i) {
+        workspace->pages[i] = (struct PinnedPage){.workspace = workspace, .page = pages[i], .index = i};
+    }
+    workspace->page_count = page_count;
+    workspace->add_file = add_file;
+    workspace->add_context = add_context;
     ca_dyn_array_init(&workspace->open_tabs, sizeof(FileTab *));
     workspace->instance = instance;
     workspace->window = window;
@@ -737,7 +786,6 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
         zist_file_workspace_destroy(workspace);
         return NULL;
     }
-    workspace->graph = graph;
     workspace->tabs = tabs;
     workspace->markdown = (Zist_Markdown){.open = follow_link, .context = workspace};
     workspace->files = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-file", .hidden = true});
@@ -756,17 +804,26 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
         return NULL;
     }
     ca_effect(instance, resize_file_body, workspace);
+    show_active(workspace);
     return workspace;
 }
 
-bool zist_file_workspace_graph_active(const Zist_FileWorkspace *workspace)
+int zist_file_workspace_page(const Zist_FileWorkspace *workspace)
 {
-    return !workspace->active;
+    return workspace->active ? -1 : (int)workspace->page;
 }
 
-void zist_file_workspace_show_graph(Zist_FileWorkspace *workspace)
+void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index)
 {
-    activate(workspace, NULL);
+    if (index >= workspace->page_count) return;
+    bool changed = workspace->page != index;
+    workspace->page = index;
+    if (workspace->active) {
+        activate(workspace, NULL);
+    } else if (changed) {
+        show_active(workspace);
+        ca_div_invalidate(workspace->tabs);
+    }
 }
 
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event)

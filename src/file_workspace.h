@@ -4,17 +4,34 @@
 
 typedef struct Zist_FileWorkspace Zist_FileWorkspace;
 
-/** Mount the file page and connect the graph and file tab strip. */
-Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window, Ca_Div *graph, Ca_Div *tabs);
+enum { ZIST_WORKSPACE_PAGE_LIMIT = 4 };
+
+/** A pinned page shown before the file tabs. The label is borrowed for the workspace's lifetime. */
+typedef struct {
+    const char *label;
+    Ca_Div *div;
+} Zist_WorkspacePage;
+
+/** Offer a file to the workflow. Root and path are borrowed; return whether it was accepted. */
+typedef bool (*Zist_WorkspaceFileFn)(const char *root, const char *path, void *context);
+
+/**
+ * Mount the file page after the pinned pages and drive the shared tab strip.
+ * @param pages     Pinned pages, at most ZIST_WORKSPACE_PAGE_LIMIT; the first is shown initially.
+ * @param add_file  Optional handler for the open file's "Add to graph" action.
+ */
+Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window,
+                                              const Zist_WorkspacePage *pages, size_t page_count, Ca_Div *tabs,
+                                              Zist_WorkspaceFileFn add_file, void *add_context);
 
 /** Open a project-relative file in the central workspace, reusing an existing tab. */
 void zist_file_workspace_open(Zist_FileWorkspace *workspace, const char *root, const char *path);
 
-/** Report whether the graph tab is active. */
-bool zist_file_workspace_graph_active(const Zist_FileWorkspace *workspace);
+/** Return the active pinned page index, or -1 while a file tab is active. */
+int zist_file_workspace_page(const Zist_FileWorkspace *workspace);
 
-/** Bring the pinned graph into view. */
-void zist_file_workspace_show_graph(Zist_FileWorkspace *workspace);
+/** Bring a pinned page into view. */
+void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index);
 
 /** Dispatch central file keyboard shortcuts. */
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event);

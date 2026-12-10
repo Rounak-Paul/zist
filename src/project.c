@@ -56,16 +56,22 @@ static int compare_folded(const char *a, const char *b)
     return (unsigned char)*a - (unsigned char)*b;
 }
 
+int zist_project_compare_names(const char *a, const char *b)
+{
+    int order = compare_folded(a, b);
+    return order ? order : strcmp(a, b);
+}
+
 bool zist_project_is_markdown(const char *path)
 {
     const char *dot = strrchr(zist_project_basename(path), '.');
     return dot && (!compare_folded(dot, ".md") || !compare_folded(dot, ".markdown"));
 }
 
-/** Return the reserved project directory for one of Zist's document types. */
+/** Return the library folder, relative to its library root, for one of Zist's document types. */
 static const char *library_path(Zist_DocumentKind kind)
 {
-    return kind == ZIST_SKILL ? ".zist/skills" : ".zist/instructions";
+    return kind == ZIST_SKILL ? "skills" : "instructions";
 }
 
 /** Check that path is a direct Markdown member of the requested library. */
@@ -226,8 +232,7 @@ bool zist_project_expand(const Zist_Project *project, Zist_ProjectEntry *entry)
     return !entry->unreadable;
 }
 
-/** Release a document list and the strings it owns. */
-static void clear_documents(Ca_DynArray *array)
+void zist_project_clear_documents(Ca_DynArray *array)
 {
     Zist_ProjectDocument *documents = array->data;
     for (size_t i = 0; i < array->count; ++i) {
@@ -237,17 +242,17 @@ static void clear_documents(Ca_DynArray *array)
     ca_dyn_array_clear(array);
 }
 
-/** List only regular Markdown files in each explicitly managed Zist library. */
-static void scan_library(Zist_Project *project, Ca_DynArray *library, Zist_DocumentKind kind)
+bool zist_project_list_documents(const Zist_Project *project, Zist_DocumentKind kind, Ca_DynArray *library)
 {
-    clear_documents(library);
-    char *base = resolve_entry(project, ".zist", MODE_DIRECTORY);
-    if (!base) return;
+    zist_project_clear_documents(library);
+    char *base = resolve_entry(project, library_path(kind), MODE_DIRECTORY);
+    if (!base) return true;
     free(base);
 
     char *path = copy_text(library_path(kind));
     Zist_ProjectEntry *directory = path ? entry_create(path, ZIST_DIRECTORY) : NULL;
-    if (directory && zist_project_expand(project, directory)) {
+    bool listed = directory && zist_project_expand(project, directory);
+    if (listed) {
         Zist_ProjectEntry **children = directory->children.data;
         for (size_t i = 0; i < directory->children.count; ++i) {
             const Zist_ProjectEntry *file = children[i];
@@ -259,11 +264,13 @@ static void scan_library(Zist_Project *project, Ca_DynArray *library, Zist_Docum
             if (!entry.path || !entry.name || !ca_dyn_array_push(library, &entry)) {
                 free(entry.path);
                 free(entry.name);
+                listed = false;
                 break;
             }
         }
     }
     entry_destroy(directory);
+    return listed;
 }
 
 /** Restore expansions by matching the old and new sorted child lists. */
@@ -296,17 +303,12 @@ bool zist_project_refresh(Zist_Project *project)
     if (project->tree) restore_expanded(project, tree, project->tree);
     entry_destroy(project->tree);
     project->tree = tree;
-    scan_library(project, &project->instructions, ZIST_INSTRUCTION);
-    scan_library(project, &project->skills, ZIST_SKILL);
     return true;
 }
 
 bool zist_project_open(Zist_Project *project, const char *directory)
 {
-    Zist_Project candidate = {
-        .instructions = CA_DYN_ARRAY_INIT(Zist_ProjectDocument),
-        .skills = CA_DYN_ARRAY_INIT(Zist_ProjectDocument),
-    };
+    Zist_Project candidate = {0};
     candidate.root = real_path(directory ? directory : ".");
     if (!candidate.root || !zist_project_refresh(&candidate)) {
         zist_project_destroy(&candidate);
@@ -321,10 +323,6 @@ void zist_project_destroy(Zist_Project *project)
 {
     free(project->root);
     entry_destroy(project->tree);
-    clear_documents(&project->instructions);
-    clear_documents(&project->skills);
-    ca_dyn_array_destroy(&project->instructions);
-    ca_dyn_array_destroy(&project->skills);
     memset(project, 0, sizeof(*project));
 }
 
@@ -468,10 +466,7 @@ char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind 
 {
     *note = "This file is outside the Zist library";
     if (!is_library_member(kind, path)) return NULL;
-    char *directory = resolve_entry(project, ".zist", MODE_DIRECTORY);
-    if (!directory) return NULL;
-    free(directory);
-    directory = resolve_entry(project, library_path(kind), MODE_DIRECTORY);
+    char *directory = resolve_entry(project, library_path(kind), MODE_DIRECTORY);
     if (!directory) return NULL;
     free(directory);
 
@@ -485,8 +480,7 @@ char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind 
     return text;
 }
 
-/** Validate a portable Markdown filename stem. */
-static bool valid_document_name(const char *name)
+bool zist_project_valid_name(const char *name)
 {
     size_t length = strlen(name);
     if (!length || length > ZIST_DOCUMENT_NAME_LIMIT || name[0] == '.' || name[0] == ' ' ||
@@ -545,6 +539,14 @@ static bool write_document(int fd, const char *content)
     bool closed = uv_fs_close(NULL, &request, fd, NULL) >= 0;
     uv_fs_req_cleanup(&request);
     return success && closed;
+}
+
+/** Give a new project file ordinary read permissions instead of mkstemp's owner-only mode; best effort. */
+static void share_file(int fd)
+{
+    uv_fs_t request;
+    uv_fs_fchmod(NULL, &request, fd, 0644, NULL);
+    uv_fs_req_cleanup(&request);
 }
 
 /** Remove a temporary file owned by an interrupted or finished save. */
@@ -636,7 +638,7 @@ char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind 
         *error = "Documents can contain up to 16 KiB";
         return NULL;
     }
-    if (!path && (!name || !valid_document_name(name))) {
+    if (!path && (!name || !zist_project_valid_name(name))) {
         *error = "Enter a valid file name";
         return NULL;
     }
@@ -652,9 +654,6 @@ char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind 
     }
 
     const char *library = library_path(kind);
-    char *base = ensure_directory(project, ".zist");
-    if (!base) return NULL;
-    free(base);
     char *directory = ensure_directory(project, library);
     if (!directory) return NULL;
 
@@ -671,6 +670,7 @@ char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind 
         uv_fs_t request;
         int fd = uv_fs_mkstemp(NULL, &request, pattern, NULL);
         if (fd >= 0) {
+            share_file(fd);
             bool written = write_document(fd, content);
             result = written ? publish_document(request.path, destination, content, path != NULL) : UV_EIO;
             discard_temp(request.path);
@@ -686,4 +686,61 @@ char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind 
     if (result == UV_EEXIST) *error = "A document with this name already exists";
     free(relative);
     return NULL;
+}
+
+bool zist_project_ensure_directory(const Zist_Project *project, const char *path)
+{
+    char *directory = ensure_directory(project, path);
+    bool exists = directory != NULL;
+    free(directory);
+    return exists;
+}
+
+char *zist_project_read_data(const Zist_Project *project, const char *path)
+{
+    enum { DATA_LIMIT = 4 * 1024 * 1024 };
+    bool truncated = false;
+    const char *note;
+    char *text = read_text(project, path, DATA_LIMIT, &truncated, &note);
+    if (text && (truncated || !valid_utf8(text))) {
+        free(text);
+        text = NULL;
+    }
+    return text;
+}
+
+bool zist_project_write_data(const Zist_Project *project, const char *path, const char *content)
+{
+    size_t parent_length = (size_t)(zist_project_basename(path) - path);
+    char *parent = malloc(parent_length + 1);
+    if (!parent) return false;
+    memcpy(parent, path, parent_length);
+    parent[parent_length] = '\0';
+    char *directory = parent_length ? resolve_entry(project, parent, MODE_DIRECTORY) : copy_text(project->root);
+    free(parent);
+    if (!directory) return false;
+    char *destination = join_path(directory, zist_project_basename(path));
+    char *pattern = join_path(directory, ".zist-write-XXXXXX");
+    free(directory);
+    int result = UV_ENOMEM;
+    if (destination && pattern) {
+        uint64_t mode;
+        if (file_mode(destination, false, &mode) && (mode & MODE_TYPE) != MODE_FILE) {
+            result = UV_EISDIR;
+        } else {
+            uv_fs_t request;
+            int fd = uv_fs_mkstemp(NULL, &request, pattern, NULL);
+            if (fd >= 0) {
+                share_file(fd);
+                result = write_document(fd, content) ? publish_document(request.path, destination, content, true) : UV_EIO;
+                discard_temp(request.path);
+            } else {
+                result = fd;
+            }
+            uv_fs_req_cleanup(&request);
+        }
+    }
+    free(pattern);
+    free(destination);
+    return result >= 0;
 }

@@ -8,3 +8,4 @@
 - `src/markdown_web/editor.css` uses the same palette as literal values. After editing it, run `node build.mjs` in `src/markdown_web` to regenerate `editor.html`.
 - Shortcuts: `⌘B`/`Ctrl+B` toggles the sidebar from anywhere except focused web content. With the pointer over the graph, `F` fits the view and Delete or Backspace removes the selection. The footer hint changes with the graph state.
 - Visual verification uses `ca_window_capture` in a harness that includes `editor.c` and `navigation.c`. The shell cannot use `screencapture` because macOS has not granted it screen recording permission.
+- Markdown (`src/markdown.c`): paragraphs, headings, and list text use Causality `inline_flow` for correct wrapping and run spacing. An MD4C pre-pass falls back to the flex flow for blocks containing links (buttons) or hard breaks, or with child blocks, because inline flow can neither paint nor click non-text children. Link text uses the accent color.

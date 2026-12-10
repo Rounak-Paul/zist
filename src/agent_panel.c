@@ -346,7 +346,7 @@ static void add_agent(const char *name, const char *executable, const Zist_Agent
     card->report = ca_text(&(Ca_TextDesc){.text = "Loading usage…", .color = 0xADB7C6FF, .wrap = true, .hidden = true});
     ca_div_end();
 
-    Zist_AgentOptions options = {.read_only = true};
+    Zist_AgentOptions options = {.access = ZIST_ACCESS_NONE, .usage_report = true};
     card->agent = zist_agent_open(driver, executable, &options, agent_changed, card);
     if (!card->agent) ca_set_text(card->status, "Could not start the CLI");
 }

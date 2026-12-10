@@ -24,6 +24,11 @@ uint64_t zist_json_uint(yyjson_val *object, const char *key)
     return yyjson_is_uint(value) ? yyjson_get_uint(value) : 0;
 }
 
+const char *zist_agent_provider_name(Zist_AgentProvider provider)
+{
+    return provider == ZIST_PROVIDER_CODEX ? "Codex" : "Claude";
+}
+
 void zist_agent_emit(Zist_Agent *agent, Zist_AgentEvent event)
 {
     if (agent->observe) agent->observe(&event, agent->context);
@@ -145,7 +150,7 @@ Zist_Agent *zist_agent_open(const Zist_AgentDriver *driver, const char *executab
     agent->driver = driver;
     agent->observe = observe;
     agent->context = context;
-    agent->read_only = options->read_only;
+    agent->read_only = options->access <= ZIST_ACCESS_READ;
     agent->session = zist_agent_copy(options->resume_id);
     agent->model = zist_agent_copy(options->model);
     if ((options->resume_id && !agent->session) || (options->model && !agent->model) ||

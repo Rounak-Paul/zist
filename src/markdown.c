@@ -3,6 +3,7 @@
 #include <causality.h>
 #include <entity.h>
 #include <md4c.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@ const char zist_markdown_css[] =
     ".zist-md-text.italic { font-style: italic; }"
     ".zist-md-text.strike { text-decoration: line-through; }"
     ".zist-md-text.code { color: #efd49c; background: var(--zist-raised); }"
+    ".zist-md-text.link { color: var(--zist-accent); }"
     ".zist-md-text.title1 { font-size: 30px; }"
     ".zist-md-text.title2 { font-size: 24px; }"
     ".zist-md-text.title3 { font-size: 19px; }"
@@ -47,9 +49,21 @@ typedef struct {
     bool has_box;
 } MarkdownBlock;
 
+enum { MARKDOWN_DEPTH = 128 };
+
+/** Pre-pass state recording which text blocks hold only plain styled text. */
+typedef struct {
+    bool *plain;
+    size_t count, capacity;
+    size_t stack[MARKDOWN_DEPTH];
+    size_t depth;
+} MarkdownScan;
+
 typedef struct {
     Zist_Markdown *view;
-    MarkdownBlock blocks[128];
+    const bool *plain;
+    size_t plain_count, text_blocks;
+    MarkdownBlock blocks[MARKDOWN_DEPTH];
     size_t depth;
     char *text;
     size_t length, capacity;
@@ -57,6 +71,84 @@ typedef struct {
     bool in_code, column_title;
     Zist_MarkdownLink *link;
 } MarkdownDraw;
+
+/** Return whether a block type holds a paragraph-like run of inline text. */
+static bool text_block(MD_BLOCKTYPE type)
+{
+    return type == MD_BLOCK_P || type == MD_BLOCK_H || type == MD_BLOCK_LI;
+}
+
+/** Mark the innermost open text block as needing flex layout for its widgets or child blocks. */
+static void scan_mark(MarkdownScan *scan)
+{
+    if (scan->depth && scan->stack[scan->depth - 1] != SIZE_MAX) scan->plain[scan->stack[scan->depth - 1]] = false;
+}
+
+/** Record a block in the pre-pass; text blocks start out plain. */
+static int scan_enter_block(MD_BLOCKTYPE type, void *detail, void *context)
+{
+    (void)detail;
+    MarkdownScan *scan = context;
+    if (scan->depth == MARKDOWN_DEPTH) return 1;
+    scan_mark(scan);
+    size_t index = SIZE_MAX;
+    if (text_block(type)) {
+        if (scan->count == scan->capacity) {
+            size_t capacity = scan->capacity ? scan->capacity * 2 : 32;
+            bool *plain = realloc(scan->plain, capacity * sizeof(*plain));
+            if (!plain) return 1;
+            scan->plain = plain;
+            scan->capacity = capacity;
+        }
+        index = scan->count++;
+        scan->plain[index] = true;
+    }
+    scan->stack[scan->depth++] = index;
+    return 0;
+}
+
+/** Close a block in the pre-pass. */
+static int scan_leave_block(MD_BLOCKTYPE type, void *detail, void *context)
+{
+    (void)type;
+    (void)detail;
+    MarkdownScan *scan = context;
+    if (scan->depth) --scan->depth;
+    return 0;
+}
+
+/** Links render as buttons, which inline text layout cannot host. */
+static int scan_enter_span(MD_SPANTYPE type, void *detail, void *context)
+{
+    (void)detail;
+    if (type == MD_SPAN_A || type == MD_SPAN_WIKILINK) scan_mark(context);
+    return 0;
+}
+
+/** Spans need no pre-pass bookkeeping when they close. */
+static int scan_leave_span(MD_SPANTYPE type, void *detail, void *context)
+{
+    (void)type;
+    (void)detail;
+    (void)context;
+    return 0;
+}
+
+/** Hard breaks render as boxes, which inline text layout cannot host. */
+static int scan_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *context)
+{
+    (void)text;
+    (void)size;
+    if (type == MD_TEXT_BR) scan_mark(context);
+    return 0;
+}
+
+/** Claim the next text block in document order and report whether it can use inline text layout. */
+static bool plain_block(MarkdownDraw *draw)
+{
+    size_t index = draw->text_blocks++;
+    return index < draw->plain_count && draw->plain[index];
+}
 
 /** Follow the clicked link through the owning workspace. */
 static void open_link(Ca_Button *button, void *context)
@@ -83,7 +175,7 @@ static void flush_text(MarkdownDraw *draw)
     if (draw->link) {
         Ca_Button *button = ca_btn_begin(&(Ca_BtnDesc){.style = "zist-md-link",
             .on_click = open_link, .click_data = draw->link});
-        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-md-text"});
+        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-md-text link"});
         if (label) ca_set_text(label, draw->text);
         ca_btn_end();
         if (button) ca_tooltip_for_widget(button, &(Ca_TooltipDesc){.text = draw->link->target});
@@ -151,7 +243,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
 {
     MarkdownDraw *draw = context;
     flush_text(draw);
-    if (draw->depth == sizeof(draw->blocks) / sizeof(draw->blocks[0])) return 1;
+    if (draw->depth == MARKDOWN_DEPTH) return 1;
     MarkdownBlock *parent = draw->depth ? &draw->blocks[draw->depth - 1] : NULL;
     MarkdownBlock *block = &draw->blocks[draw->depth++];
     *block = (MarkdownBlock){.type = type};
@@ -182,7 +274,9 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
     default: break;
     }
     if (style) {
-        if (!ca_div_begin(&(Ca_DivDesc){.direction = direction, .style = style})) return 1;
+        bool inline_text = false;
+        if (type == MD_BLOCK_P || type == MD_BLOCK_H) inline_text = plain_block(draw);
+        if (!ca_div_begin(&(Ca_DivDesc){.direction = direction, .style = style, .inline_flow = inline_text})) return 1;
         block->has_box = true;
     }
     if (type == MD_BLOCK_LI) {
@@ -192,9 +286,9 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
         else if (parent && parent->type == MD_BLOCK_OL)
             snprintf(marker, sizeof(marker), "%u.", parent->ordinal++);
         ca_text(&(Ca_TextDesc){.text = marker, .style = "zist-md-text"});
-        if (!ca_div_begin(&(Ca_DivDesc){.style = "zist-md-flow",
+        if (!ca_div_begin(&(Ca_DivDesc){.style = "zist-md-flow", .inline_flow = plain_block(draw),
             .inline_style = "width: auto; min-width: 0px; flex-grow: 1;"})) return 1;
-        if (draw->depth == sizeof(draw->blocks) / sizeof(draw->blocks[0])) {
+        if (draw->depth == MARKDOWN_DEPTH) {
             ca_div_end();
             return 1;
         }
@@ -280,8 +374,19 @@ static int render_text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void
 void zist_markdown_draw(Zist_Markdown *view, const char *source)
 {
     size_t length = strlen(source);
-    MarkdownDraw draw = {.view = view, .text = malloc(length + 1), .capacity = length};
-    if (!draw.text) return;
+    MarkdownScan scan = {0};
+    MD_PARSER scanner = {
+        .flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_WIKILINKS,
+        .enter_block = scan_enter_block, .leave_block = scan_leave_block,
+        .enter_span = scan_enter_span, .leave_span = scan_leave_span, .text = scan_text,
+    };
+    if (md_parse(source, (MD_SIZE)length, &scanner, &scan)) scan.count = 0;
+    MarkdownDraw draw = {.view = view, .plain = scan.plain, .plain_count = scan.count,
+                         .text = malloc(length + 1), .capacity = length};
+    if (!draw.text) {
+        free(scan.plain);
+        return;
+    }
     MD_PARSER parser = {
         .flags = MD_DIALECT_GITHUB | MD_FLAG_NOHTML | MD_FLAG_WIKILINKS,
         .enter_block = enter_block, .leave_block = leave_block,
@@ -292,6 +397,7 @@ void zist_markdown_draw(Zist_Markdown *view, const char *source)
         if (draw.blocks[--draw.depth].has_box) ca_div_end();
     }
     free(draw.text);
+    free(scan.plain);
     if (result) ca_text(&(Ca_TextDesc){.text = "Could not render all Markdown. Open Source to view the file.",
         .wrap = true, .style = "zist-md-text"});
 }

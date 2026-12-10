@@ -1,0 +1,650 @@
+#include "flow.h"
+#include "agent_discovery.h"
+
+#include <uv.h>
+#include <yyjson.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#ifdef _WIN32
+#define MODE_TYPE _S_IFMT
+#define MODE_FILE _S_IFREG
+#define MODE_DIRECTORY _S_IFDIR
+#else
+#define MODE_TYPE S_IFMT
+#define MODE_FILE S_IFREG
+#define MODE_DIRECTORY S_IFDIR
+#endif
+
+enum { COPY_DEPTH_LIMIT = 16, SUMMARY_LIMIT = 256, COPY_SUFFIX_LIMIT = 99 };
+static const char default_name[] = "Default";
+static const char state_file[] = ".zist/state.json";
+static const char flow_extension[] = ".zf";
+
+typedef struct {
+    Zist_FlowObserver observer;
+    void *context;
+} Observer;
+
+struct Zist_FlowStore {
+    Zist_Project home, flows;
+    Ca_DynArray entries, observers;
+    char *active;
+};
+
+/** Copy a nullable string. */
+static char *copy_text(const char *text)
+{
+    if (!text) return NULL;
+    size_t size = strlen(text) + 1;
+    char *copy = malloc(size);
+    if (copy) memcpy(copy, text, size);
+    return copy;
+}
+
+/** Join path components with '/', which libuv accepts on every platform. */
+static char *join(const char *parent, const char *child)
+{
+    size_t parent_length = strlen(parent), child_length = strlen(child);
+    bool separator = parent_length && parent[parent_length - 1] != '/' && parent[parent_length - 1] != '\\';
+    char *path = malloc(parent_length + separator + child_length + 1);
+    if (!path) return NULL;
+    memcpy(path, parent, parent_length);
+    if (separator) path[parent_length] = '/';
+    memcpy(path + parent_length + separator, child, child_length + 1);
+    return path;
+}
+
+/** Return the catalog-relative path of a flow's document, "<name>/<name>.zf". */
+static char *document_path(const char *name)
+{
+    size_t length = strlen(name);
+    char *path = malloc(length * 2 + sizeof(flow_extension) + 1);
+    if (path) snprintf(path, length * 2 + sizeof(flow_extension) + 1, "%s/%s%s", name, name, flow_extension);
+    return path;
+}
+
+/** Report whether a path exists without following a final symbolic link. */
+static bool exists(const char *path)
+{
+    uv_fs_t request;
+    int result = uv_fs_lstat(NULL, &request, path, NULL);
+    uv_fs_req_cleanup(&request);
+    return result >= 0;
+}
+
+/** Report whether two existing paths name the same folder, as a case-only rename does on many file systems. */
+static bool same_path(const char *a, const char *b)
+{
+    uv_fs_t first, second;
+    bool found = uv_fs_stat(NULL, &first, a, NULL) >= 0;
+    found = uv_fs_stat(NULL, &second, b, NULL) >= 0 && found;
+    bool same = found && first.statbuf.st_dev == second.statbuf.st_dev && first.statbuf.st_ino == second.statbuf.st_ino;
+    uv_fs_req_cleanup(&first);
+    uv_fs_req_cleanup(&second);
+    return same;
+}
+
+/** Rename a path, returning the libuv result. */
+static int move_path(const char *from, const char *to)
+{
+    uv_fs_t request;
+    int result = uv_fs_rename(NULL, &request, from, to, NULL);
+    uv_fs_req_cleanup(&request);
+    return result;
+}
+
+/** Validate a flow name for use as a portable folder and file stem. */
+static bool valid_flow_name(const char *name)
+{
+    return name && strlen(name) <= ZIST_FLOW_NAME_LIMIT && zist_project_valid_name(name);
+}
+
+/** Notify every observer of a catalog event. */
+static void emit(Zist_FlowStore *store, Zist_FlowEventType type, const char *name, const char *previous)
+{
+    const Zist_FlowEvent event = {.type = type, .name = name, .previous = previous};
+    const Observer *observers = store->observers.data;
+    for (size_t i = 0; i < store->observers.count; ++i) observers[i].observer(&event, observers[i].context);
+}
+
+/** Release the catalog entries. */
+static void clear_entries(Zist_FlowStore *store)
+{
+    Zist_FlowInfo *entries = store->entries.data;
+    for (size_t i = 0; i < store->entries.count; ++i) {
+        free(entries[i].name);
+        free(entries[i].summary);
+    }
+    ca_dyn_array_clear(&store->entries);
+}
+
+/** Summarize a flow document as its agent chain, or explain why it cannot be used. */
+static void summarize(Zist_FlowInfo *info, const char *json)
+{
+    Zist_Workflow workflow;
+    zist_workflow_init(&workflow);
+    char summary[SUMMARY_LIMIT];
+    info->readable = zist_workflow_parse(&workflow, json);
+    info->agents = info->readable ? zist_workflow_describe(&workflow, summary, sizeof(summary)) : 0;
+    const char *text = !info->readable ? "This flow file could not be read" : info->agents ? summary : "No agents yet";
+    free(info->summary);
+    info->summary = copy_text(text);
+    zist_workflow_destroy(&workflow);
+}
+
+/** Order catalog entries by name. */
+static int compare_entries(const void *a, const void *b)
+{
+    return zist_project_compare_names(((const Zist_FlowInfo *)a)->name, ((const Zist_FlowInfo *)b)->name);
+}
+
+/** Rebuild the sorted catalog from folders holding a matching .zf document. */
+static bool scan(Zist_FlowStore *store)
+{
+    clear_entries(store);
+    uv_fs_t request;
+    int result = uv_fs_scandir(NULL, &request, store->flows.root, 0, NULL);
+    if (result < 0) {
+        uv_fs_req_cleanup(&request);
+        return false;
+    }
+    bool complete = true;
+    uv_dirent_t entry;
+    while (uv_fs_scandir_next(&request, &entry) != UV_EOF) {
+        if (entry.name[0] == '.' || !valid_flow_name(entry.name)) continue;
+        char *path = document_path(entry.name);
+        char *file = path ? zist_project_resolve_file(&store->flows, path) : NULL;
+        char *json = file ? zist_project_read_data(&store->flows, path) : NULL;
+        free(path);
+        if (!file) continue;
+        free(file);
+        Zist_FlowInfo info = {.name = copy_text(entry.name)};
+        summarize(&info, json);
+        free(json);
+        if (!info.name || !info.summary || !ca_dyn_array_push(&store->entries, &info)) {
+            free(info.name);
+            free(info.summary);
+            complete = false;
+            break;
+        }
+    }
+    uv_fs_req_cleanup(&request);
+    if (store->entries.count > 1) {
+        qsort(store->entries.data, store->entries.count, sizeof(Zist_FlowInfo), compare_entries);
+    }
+    return complete;
+}
+
+/** Persist the active flow's name in ~/.zist/state.json. */
+static bool save_active(const Zist_FlowStore *store)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
+    char *json = NULL;
+    if (root) {
+        yyjson_mut_doc_set_root(doc, root);
+        if (yyjson_mut_obj_add_uint(doc, root, "version", 1) &&
+            yyjson_mut_obj_add_str(doc, root, "activeFlow", store->active)) {
+            json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY_TWO_SPACES, NULL);
+        }
+    }
+    yyjson_mut_doc_free(doc);
+    bool saved = json && zist_project_write_data(&store->home, state_file, json);
+    free(json);
+    return saved;
+}
+
+/** Load the remembered active flow's name, or NULL. */
+static char *load_active(const Zist_FlowStore *store)
+{
+    char *json = zist_project_read_data(&store->home, state_file);
+    yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+    char *name = copy_text(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "activeFlow")));
+    yyjson_doc_free(doc);
+    free(json);
+    return name;
+}
+
+/** Set the active name without notifying observers. */
+static bool set_active(Zist_FlowStore *store, const char *name)
+{
+    char *copy = copy_text(name);
+    if (!copy) return false;
+    free(store->active);
+    store->active = copy;
+    save_active(store);
+    return true;
+}
+
+/** Serialize a new flow wired to the first installed agent, preferring Claude Code. */
+static char *default_document(void)
+{
+    Zist_AgentProvider provider = ZIST_PROVIDER_CLAUDE;
+    Zist_AgentLocation location;
+    if (zist_locate_agent(ZIST_PROVIDER_CLAUDE, &location)) {
+        free(location.executable);
+    } else if (zist_locate_agent(ZIST_PROVIDER_CODEX, &location)) {
+        free(location.executable);
+        provider = ZIST_PROVIDER_CODEX;
+    }
+    Zist_Workflow workflow;
+    zist_workflow_init(&workflow);
+    char *json = zist_workflow_default(&workflow, provider) ? zist_workflow_serialize(&workflow) : NULL;
+    zist_workflow_destroy(&workflow);
+    return json;
+}
+
+/** Remove a folder tree this store created, such as an incomplete copy. Links are unlinked, never followed. */
+static void remove_tree(const char *path, unsigned depth)
+{
+    uv_fs_t request;
+    if (depth < COPY_DEPTH_LIMIT && uv_fs_scandir(NULL, &request, path, 0, NULL) >= 0) {
+        uv_dirent_t entry;
+        while (uv_fs_scandir_next(&request, &entry) != UV_EOF) {
+            char *child = join(path, entry.name);
+            if (!child) continue;
+            uv_fs_t stat;
+            bool folder = uv_fs_lstat(NULL, &stat, child, NULL) >= 0 &&
+                          (stat.statbuf.st_mode & MODE_TYPE) == MODE_DIRECTORY;
+            uv_fs_req_cleanup(&stat);
+            if (folder) {
+                remove_tree(child, depth + 1);
+            } else {
+                uv_fs_t unlink;
+                uv_fs_unlink(NULL, &unlink, child, NULL);
+                uv_fs_req_cleanup(&unlink);
+            }
+            free(child);
+        }
+    }
+    uv_fs_req_cleanup(&request);
+    uv_fs_rmdir(NULL, &request, path, NULL);
+    uv_fs_req_cleanup(&request);
+}
+
+/** Copy regular files and folders from one tree into an existing folder, skipping links and devices. */
+static bool copy_tree(const char *from, const char *to, unsigned depth)
+{
+    if (depth >= COPY_DEPTH_LIMIT) return false;
+    uv_fs_t request;
+    if (uv_fs_scandir(NULL, &request, from, 0, NULL) < 0) {
+        uv_fs_req_cleanup(&request);
+        return false;
+    }
+    bool copied = true;
+    uv_dirent_t entry;
+    while (copied && uv_fs_scandir_next(&request, &entry) != UV_EOF) {
+        char *source = join(from, entry.name);
+        char *target = join(to, entry.name);
+        uv_fs_t step;
+        uint64_t type = 0;
+        if (source && target) {
+            int result = uv_fs_lstat(NULL, &step, source, NULL);
+            if (result >= 0) type = step.statbuf.st_mode & MODE_TYPE;
+            uv_fs_req_cleanup(&step);
+            copied = result >= 0;
+        } else {
+            copied = false;
+        }
+        if (!copied) {
+            break;
+        } else if (type == MODE_DIRECTORY) {
+            copied = uv_fs_mkdir(NULL, &step, target, 0755, NULL) >= 0;
+            uv_fs_req_cleanup(&step);
+            copied = copied && copy_tree(source, target, depth + 1);
+        } else if (type == MODE_FILE) {
+            copied = uv_fs_copyfile(NULL, &step, source, target, UV_FS_COPYFILE_EXCL, NULL) >= 0;
+            uv_fs_req_cleanup(&step);
+        }
+        free(source);
+        free(target);
+    }
+    uv_fs_req_cleanup(&request);
+    return copied;
+}
+
+/** Rename "<folder>/<from>.zf" to "<folder>/<to>.zf" inside an absolute flow folder. */
+static int rename_document(const char *folder, const char *from, const char *to)
+{
+    char from_name[ZIST_FLOW_NAME_LIMIT + sizeof(flow_extension)], to_name[ZIST_FLOW_NAME_LIMIT + sizeof(flow_extension)];
+    snprintf(from_name, sizeof(from_name), "%s%s", from, flow_extension);
+    snprintf(to_name, sizeof(to_name), "%s%s", to, flow_extension);
+    char *source = join(folder, from_name);
+    char *target = join(folder, to_name);
+    int result = source && target ? move_path(source, target) : UV_ENOMEM;
+    free(source);
+    free(target);
+    return result;
+}
+
+/** Make sure some flow is active, creating "Default" when the catalog is empty. */
+static bool ensure_active(Zist_FlowStore *store)
+{
+    if (store->active && zist_flows_find(store, store->active)) return true;
+    if (!store->entries.count) {
+        const char *error;
+        char *created = zist_flows_add(store, default_name, &error);
+        free(created);
+        if (!store->entries.count) return false;
+    }
+    return set_active(store, ((const Zist_FlowInfo *)store->entries.data)[0].name);
+}
+
+Zist_FlowStore *zist_flows_create(const char *home)
+{
+    Zist_FlowStore *store = calloc(1, sizeof(*store));
+    if (!store) return NULL;
+    ca_dyn_array_init(&store->entries, sizeof(Zist_FlowInfo));
+    ca_dyn_array_init(&store->observers, sizeof(Observer));
+    char buffer[4096];
+    size_t size = sizeof(buffer);
+    if (!home && uv_os_homedir(buffer, &size) >= 0) home = buffer;
+    uv_fs_t request;
+    if (home && uv_fs_realpath(NULL, &request, home, NULL) >= 0) store->home.root = copy_text(request.ptr);
+    uv_fs_req_cleanup(&request);
+    bool ready = store->home.root && zist_project_ensure_directory(&store->home, ".zist") &&
+                 zist_project_ensure_directory(&store->home, ".zist/flows");
+    store->flows.root = ready ? join(store->home.root, ".zist/flows") : NULL;
+    if (!store->flows.root || !scan(store)) {
+        zist_flows_destroy(store);
+        return NULL;
+    }
+    store->active = load_active(store);
+    if (!ensure_active(store)) {
+        zist_flows_destroy(store);
+        return NULL;
+    }
+    return store;
+}
+
+bool zist_flows_observe(Zist_FlowStore *store, Zist_FlowObserver observer, void *context)
+{
+    Observer entry = {.observer = observer, .context = context};
+    return observer && ca_dyn_array_push(&store->observers, &entry);
+}
+
+bool zist_flows_refresh(Zist_FlowStore *store)
+{
+    bool scanned = scan(store);
+    char *kept = copy_text(store->active);
+    bool ensured = ensure_active(store);
+    emit(store, ZIST_FLOWS_CHANGED, NULL, NULL);
+    if (ensured && kept && strcmp(kept, store->active)) emit(store, ZIST_FLOWS_ACTIVATED, store->active, kept);
+    free(kept);
+    return scanned && ensured;
+}
+
+const Zist_FlowInfo *zist_flows_list(const Zist_FlowStore *store, size_t *count)
+{
+    *count = store->entries.count;
+    return store->entries.data;
+}
+
+const Zist_FlowInfo *zist_flows_find(const Zist_FlowStore *store, const char *name)
+{
+    const Zist_FlowInfo *entries = store->entries.data;
+    for (size_t i = 0; name && i < store->entries.count; ++i) {
+        if (!strcmp(entries[i].name, name)) return &entries[i];
+    }
+    return NULL;
+}
+
+const char *zist_flows_active(const Zist_FlowStore *store)
+{
+    return store->active;
+}
+
+const char *zist_flows_root(const Zist_FlowStore *store)
+{
+    return store->flows.root;
+}
+
+char *zist_flows_directory(const Zist_FlowStore *store, const char *name)
+{
+    return zist_flows_find(store, name) ? join(store->flows.root, name) : NULL;
+}
+
+bool zist_flows_activate(Zist_FlowStore *store, const char *name, const char **error)
+{
+    *error = NULL;
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return false;
+    }
+    if (!strcmp(name, store->active)) return true;
+    char *previous = copy_text(store->active);
+    if (!previous) {
+        *error = "Out of memory";
+        return false;
+    }
+    emit(store, ZIST_FLOWS_WILL_CHANGE, previous, NULL);
+    bool activated = set_active(store, name);
+    if (activated) emit(store, ZIST_FLOWS_ACTIVATED, store->active, previous);
+    else *error = "Out of memory";
+    free(previous);
+    return activated;
+}
+
+char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error)
+{
+    *error = "Use a name of up to 64 characters without / \\ : * ? \" < > |";
+    if (!valid_flow_name(name)) return NULL;
+    *error = "Could not create the flow";
+    char *folder = join(store->flows.root, name);
+    char *path = document_path(name);
+    char *json = default_document();
+    char *created = NULL;
+    uv_fs_t request;
+    int result = folder && path && json ? uv_fs_mkdir(NULL, &request, folder, 0755, NULL) : UV_ENOMEM;
+    if (folder && path && json) uv_fs_req_cleanup(&request);
+    if (result == UV_EEXIST) {
+        *error = "A flow with this name already exists";
+    } else if (result >= 0) {
+        char instructions[ZIST_FLOW_NAME_LIMIT + 16], skills[ZIST_FLOW_NAME_LIMIT + 16];
+        snprintf(instructions, sizeof(instructions), "%s/instructions", name);
+        snprintf(skills, sizeof(skills), "%s/skills", name);
+        if (zist_project_ensure_directory(&store->flows, instructions) &&
+            zist_project_ensure_directory(&store->flows, skills) &&
+            zist_project_write_data(&store->flows, path, json)) {
+            created = copy_text(name);
+            *error = NULL;
+        } else {
+            remove_tree(folder, 0);
+        }
+    }
+    free(folder);
+    free(path);
+    free(json);
+    if (created) {
+        scan(store);
+        emit(store, ZIST_FLOWS_CHANGED, created, NULL);
+    }
+    return created;
+}
+
+bool zist_flows_rename(Zist_FlowStore *store, const char *name, const char *new_name, const char **error)
+{
+    *error = NULL;
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return false;
+    }
+    if (!strcmp(name, new_name)) return true;
+    if (!valid_flow_name(new_name)) {
+        *error = "Use a name of up to 64 characters without / \\ : * ? \" < > |";
+        return false;
+    }
+    char *from = join(store->flows.root, name);
+    char *to = join(store->flows.root, new_name);
+    char *previous = copy_text(name);
+    bool renamed = false;
+    *error = "Could not rename the flow";
+    if (!from || !to || !previous) {
+        *error = "Out of memory";
+    } else if (exists(to) && !same_path(from, to)) {
+        *error = "A flow with this name already exists";
+    } else {
+        emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
+        if (move_path(from, to) >= 0) {
+            if (rename_document(to, name, new_name) >= 0) {
+                renamed = true;
+            } else {
+                move_path(to, from);
+            }
+        }
+    }
+    if (renamed) {
+        bool active = !strcmp(store->active, previous);
+        if (active) set_active(store, new_name);
+        scan(store);
+        *error = NULL;
+        emit(store, ZIST_FLOWS_RENAMED, new_name, previous);
+        emit(store, ZIST_FLOWS_CHANGED, new_name, NULL);
+    }
+    free(from);
+    free(to);
+    free(previous);
+    return renamed;
+}
+
+char *zist_flows_duplicate(Zist_FlowStore *store, const char *name, const char **error)
+{
+    *error = "Could not copy the flow";
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return NULL;
+    }
+    char candidate[ZIST_FLOW_NAME_LIMIT + 1];
+    char *target = NULL;
+    for (int copy = 1; copy <= COPY_SUFFIX_LIMIT && !target; ++copy) {
+        char suffix[16];
+        snprintf(suffix, sizeof(suffix), copy == 1 ? " copy" : " copy %d", copy);
+        size_t room = ZIST_FLOW_NAME_LIMIT - strlen(suffix);
+        int stem = (int)(strlen(name) < room ? strlen(name) : room);
+        while (stem > 0 && ((unsigned char)name[stem] & 0xC0) == 0x80) --stem;
+        snprintf(candidate, sizeof(candidate), "%.*s%s", stem, name, suffix);
+        char *path = join(store->flows.root, candidate);
+        if (!path) return NULL;
+        if (!exists(path) && valid_flow_name(candidate)) target = path;
+        else free(path);
+    }
+    if (!target) return NULL;
+
+    emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
+    char *source = join(store->flows.root, name);
+    char *pattern = join(store->flows.root, ".copy-XXXXXX");
+    char *created = NULL;
+    uv_fs_t request;
+    if (source && pattern && uv_fs_mkdtemp(NULL, &request, pattern, NULL) >= 0) {
+        char *staging = copy_text(request.path);
+        uv_fs_req_cleanup(&request);
+        if (staging && copy_tree(source, staging, 0) && rename_document(staging, name, candidate) >= 0 &&
+            !exists(target) && move_path(staging, target) >= 0) {
+            created = copy_text(candidate);
+        } else if (staging) {
+            remove_tree(staging, 0);
+        }
+        free(staging);
+    } else if (source && pattern) {
+        uv_fs_req_cleanup(&request);
+    }
+    free(source);
+    free(pattern);
+    free(target);
+    if (created) {
+        *error = NULL;
+        scan(store);
+        emit(store, ZIST_FLOWS_CHANGED, created, NULL);
+    }
+    return created;
+}
+
+bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **error)
+{
+    *error = "Could not move the flow to the trash";
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return false;
+    }
+    if (!zist_project_ensure_directory(&store->home, ".zist/trash")) return false;
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm local;
+#ifdef _WIN32
+    bool dated = localtime_s(&local, &now) == 0;
+#else
+    bool dated = localtime_r(&now, &local) != NULL;
+#endif
+    if (!dated || !strftime(stamp, sizeof(stamp), "%Y-%m-%d %H.%M.%S", &local)) snprintf(stamp, sizeof(stamp), "removed");
+
+    char *source = join(store->flows.root, name);
+    char *trash = join(store->home.root, ".zist/trash");
+    char *target = NULL;
+    for (int attempt = 1; source && trash && attempt <= COPY_SUFFIX_LIMIT && !target; ++attempt) {
+        char entry[ZIST_FLOW_NAME_LIMIT + 48];
+        if (attempt == 1) snprintf(entry, sizeof(entry), "%s %s", name, stamp);
+        else snprintf(entry, sizeof(entry), "%s %s (%d)", name, stamp, attempt);
+        char *path = join(trash, entry);
+        if (path && !exists(path)) target = path;
+        else free(path);
+    }
+    bool removed = false;
+    if (target) {
+        emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
+        removed = move_path(source, target) >= 0;
+    }
+    free(source);
+    free(trash);
+    free(target);
+    if (!removed) return false;
+
+    *error = NULL;
+    char *previous = copy_text(store->active);
+    scan(store);
+    ensure_active(store);
+    emit(store, ZIST_FLOWS_CHANGED, NULL, NULL);
+    if (previous && store->active && strcmp(previous, store->active)) {
+        emit(store, ZIST_FLOWS_ACTIVATED, store->active, previous);
+    }
+    free(previous);
+    return true;
+}
+
+char *zist_flows_read(const Zist_FlowStore *store, const char *name)
+{
+    if (!zist_flows_find(store, name)) return NULL;
+    char *path = document_path(name);
+    char *json = path ? zist_project_read_data(&store->flows, path) : NULL;
+    free(path);
+    return json;
+}
+
+bool zist_flows_write(Zist_FlowStore *store, const char *name, const char *json)
+{
+    Zist_FlowInfo *info = (Zist_FlowInfo *)zist_flows_find(store, name);
+    char *path = info ? document_path(name) : NULL;
+    bool written = path && zist_project_write_data(&store->flows, path, json);
+    free(path);
+    if (!written) return false;
+    char *previous = copy_text(info->summary);
+    summarize(info, json);
+    if (!previous || !info->summary || strcmp(previous, info->summary)) emit(store, ZIST_FLOWS_CHANGED, name, NULL);
+    free(previous);
+    return true;
+}
+
+void zist_flows_destroy(Zist_FlowStore *store)
+{
+    if (!store) return;
+    clear_entries(store);
+    ca_dyn_array_destroy(&store->entries);
+    ca_dyn_array_destroy(&store->observers);
+    free(store->home.root);
+    free(store->flows.root);
+    free(store->active);
+    free(store);
+}

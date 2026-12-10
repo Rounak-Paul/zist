@@ -8,3 +8,11 @@ typedef void (*Zist_AgentVisitor)(const char *name, const char *executable,
 
 /** Find installed CLI agents, visit each match once, and return the count. */
 size_t zist_discover_agents(Zist_AgentVisitor visitor, void *context);
+
+typedef struct {
+    char *executable;  /* Owned; release with free. */
+    const Zist_AgentDriver *driver;
+} Zist_AgentLocation;
+
+/** Resolve one provider's installed CLI. Returns false and an empty location when it is not installed. */
+bool zist_locate_agent(Zist_AgentProvider provider, Zist_AgentLocation *location);

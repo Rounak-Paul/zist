@@ -17,6 +17,7 @@ typedef struct {
     bool usage_report_seen;
     bool usage_result;
     bool has_quota_snapshot;
+    bool usage_report;
 } ClaudeState;
 
 /** Create a streaming CLI record and return its root object. */
@@ -59,14 +60,33 @@ static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOpt
     state->directory = zist_agent_copy(options->directory);
     if (!state->executable || (options->directory && !state->directory)) return false;
 
-    char *args[22] = {(char *)executable, "-p", "--input-format", "stream-json", "--output-format",
+    state->usage_report = options->usage_report;
+
+    char *args[32] = {(char *)executable, "-p", "--input-format", "stream-json", "--output-format",
                       "stream-json", "--verbose", "--include-partial-messages",
                       "--permission-prompt-tool", "stdio"};
     size_t count = 10;
-    if (options->read_only) {
+    if (options->isolated) {
+        args[count++] = "--setting-sources";
+        args[count++] = "";
+        args[count++] = "--disable-slash-commands";
+    }
+    if (options->isolated || options->access == ZIST_ACCESS_NONE) args[count++] = "--strict-mcp-config";
+    switch (options->access) {
+    case ZIST_ACCESS_NONE:
         args[count++] = "--tools";
         args[count++] = "";
-        args[count++] = "--strict-mcp-config";
+        break;
+    case ZIST_ACCESS_READ:
+        args[count++] = "--allowedTools";
+        args[count++] = "Read,Glob,Grep";
+        break;
+    case ZIST_ACCESS_EDIT:
+        args[count++] = "--permission-mode";
+        args[count++] = "acceptEdits";
+        break;
+    default:
+        break;
     }
     if (options->resume_id) {
         args[count++] = "--resume";
@@ -289,7 +309,8 @@ static void initialized(Zist_Agent *agent, yyjson_val *response)
             .id = zist_json_str(model, "value"), .text = zist_json_str(model, "displayName")});
     }
     zist_agent_ready(agent);
-    if (!refresh(agent)) {
+    ClaudeState *state = agent->driver_state;
+    if (state->usage_report && !refresh(agent)) {
         zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_USAGE_REPORT,
             .text = "Could not start the Claude usage command."});
     }
@@ -376,8 +397,11 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
         const char *subtype = zist_json_str(request, "subtype");
         if (subtype && !strcmp(subtype, "can_use_tool")) {
             const char *tool = zist_json_str(request, "tool_name");
-            const char *detail = zist_json_str(request, "description");
-            char *input = detail ? NULL : yyjson_val_write(yyjson_obj_get(request, "input"), 0, NULL);
+            yyjson_val *arguments = yyjson_obj_get(request, "input");
+            const char *detail = zist_json_str(arguments, "command");
+            if (!detail) detail = zist_json_str(arguments, "file_path");
+            if (!detail) detail = zist_json_str(request, "description");
+            char *input = detail ? NULL : yyjson_val_write(arguments, 0, NULL);
             zist_agent_request_approval(agent, message, zist_json_str(message, "request_id"), tool,
                                         detail ? detail : input);
             free(input);

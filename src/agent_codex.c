@@ -7,8 +7,17 @@
 typedef struct {
     char *turn;
     char *prompt;
-    bool thread_open, quota_pending;
+    Zist_AgentAccess access;
+    bool isolated, thread_open, quota_pending;
+    bool item_streamed, separate;
 } CodexState;
+
+static const char *const sandbox_modes[ZIST_ACCESS_COUNT] = {
+    "read-only", "read-only", "workspace-write", "workspace-write",
+};
+static const char *const approval_policies[ZIST_ACCESS_COUNT] = {
+    "never", "never", "untrusted", "on-request",
+};
 
 enum {
     INITIALIZE = 1, ACCOUNT, MODELS, QUOTAS, THREAD, TURN, INTERRUPT
@@ -33,9 +42,15 @@ static yyjson_mut_doc *request(const char *method, unsigned id, yyjson_mut_val *
 /** Start the local app-server and negotiate the stdio protocol. */
 static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOptions *options)
 {
-    agent->driver_state = calloc(1, sizeof(CodexState));
-    if (!agent->driver_state) return false;
-    char *args[] = {(char *)executable, "app-server", "--listen", "stdio://", NULL};
+    CodexState *state = calloc(1, sizeof(CodexState));
+    agent->driver_state = state;
+    if (!state || options->access >= ZIST_ACCESS_COUNT) return false;
+    state->access = options->access;
+    state->isolated = options->isolated;
+    char *isolated_args[] = {(char *)executable, "app-server", "--listen", "stdio://", "--disable", "hooks",
+                             "--disable", "apps", "--disable", "plugins", "--disable", "memories", NULL};
+    char *default_args[] = {(char *)executable, "app-server", "--listen", "stdio://", NULL};
+    char **args = options->isolated ? isolated_args : default_args;
     agent->process = zist_cli_start(executable, args, options->directory,
                                   zist_agent_receive_line, zist_agent_process_ended, agent);
     if (!agent->process) return false;
@@ -88,11 +103,13 @@ static bool send(Zist_Agent *agent, const char *prompt)
     yyjson_mut_val *params;
     yyjson_mut_doc *doc = request(agent->session ? "thread/resume" : "thread/start", THREAD, &params);
     if (!doc) return false;
+    yyjson_mut_val *config = state->isolated ? yyjson_mut_obj_add_obj(doc, params, "config") : NULL;
     if ((agent->session && !yyjson_mut_obj_add_str(doc, params, "threadId", agent->session)) ||
         (agent->model && !yyjson_mut_obj_add_str(doc, params, "model", agent->model)) ||
-        (agent->read_only &&
-         (!yyjson_mut_obj_add_str(doc, params, "sandbox", "read-only") ||
-          !yyjson_mut_obj_add_str(doc, params, "approvalPolicy", "never")))) {
+        !yyjson_mut_obj_add_str(doc, params, "sandbox", sandbox_modes[state->access]) ||
+        !yyjson_mut_obj_add_str(doc, params, "approvalPolicy", approval_policies[state->access]) ||
+        (state->isolated && (!config || !yyjson_mut_obj_add_uint(doc, config, "project_doc_max_bytes", 0) ||
+                             !yyjson_mut_obj_add_obj(doc, config, "mcp_servers")))) {
         yyjson_mut_doc_free(doc);
         return false;
     }
@@ -218,6 +235,30 @@ static void emit_usage(Zist_Agent *agent, yyjson_val *usage)
     }});
 }
 
+
+/** Emit reply text, separating consecutive agent messages within one turn by a blank line. */
+static void emit_message_text(Zist_Agent *agent, CodexState *state, const char *text)
+{
+    if (state->separate) {
+        state->separate = false;
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = "\n\n"});
+    }
+    agent->streamed = true;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+}
+
+/** Name a Codex thread item kind the way the chat shows tool activity. */
+static const char *activity_label(const char *type)
+{
+    static const char *const labels[][2] = {
+        {"commandExecution", "Running"}, {"fileChange", "Editing"}, {"mcpToolCall", "Tool"},
+        {"webSearch", "Searching"}, {"reasoning", "Thinking"}, {"imageView", "Viewing image"},
+    };
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+        if (!strcmp(type, labels[i][0])) return labels[i][1];
+    }
+    return type;
+}
 /** Dispatch one app-server notification or server-initiated request. */
 static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *method)
 {
@@ -235,7 +276,8 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
             char *key = yyjson_val_write(id, 0, NULL);
             const char *detail = zist_json_str(params, "command");
             if (!detail) detail = zist_json_str(params, "reason");
-            zist_agent_request_approval(agent, message, key, method, detail);
+            const char *tool = strstr(method, "fileChange") ? "file changes" : "command";
+            zist_agent_request_approval(agent, message, key, tool, detail);
             free(key);
         } else {
             const char *json = yyjson_val_write(id, 0, NULL);
@@ -262,8 +304,8 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
     } else if (!strcmp(method, "item/agentMessage/delta")) {
         const char *text = zist_json_str(params, "delta");
         if (text && *text) {
-            agent->streamed = true;
-            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+            emit_message_text(agent, state, text);
+            state->item_streamed = true;
         }
     } else if (!strcmp(method, "turn/completed")) {
         yyjson_val *turn = yyjson_obj_get(params, "turn");
@@ -278,12 +320,15 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
         if (!type) return;
         if (!strcmp(type, "agentMessage")) {
             const char *text = zist_json_str(item, "text");
-            if (!strcmp(method, "item/completed") && !agent->streamed && text) {
-                zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+            if (!strcmp(method, "item/started")) {
+                state->item_streamed = false;
+                state->separate = agent->streamed;
+            } else if (!state->item_streamed && text && *text) {
+                emit_message_text(agent, state, text);
             }
-        } else {
+        } else if (strcmp(type, "userMessage")) {
             zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY,
-                .id = zist_json_str(item, "id"), .text = type, .detail = zist_json_str(item, "command"),
+                .id = zist_json_str(item, "id"), .text = activity_label(type), .detail = zist_json_str(item, "command"),
                 .success = !strcmp(method, "item/completed")});
         }
     }

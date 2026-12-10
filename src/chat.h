@@ -1,0 +1,53 @@
+#pragma once
+
+#include "markdown.h"
+#include "runner.h"
+
+#include <causality.h>
+
+typedef struct Zist_Chat Zist_Chat;
+
+/** The owner's handlers for chat actions. */
+typedef struct {
+    /** Open a link from a reply. */
+    Zist_MarkdownOpenFn open_link;
+    /** Open the flow switcher. */
+    void (*open_flows)(void *context);
+    void *context;
+} Zist_ChatCallbacks;
+
+/**
+ * Mount the chat page in the current UI parent and observe the runner.
+ * @param workflow Workflow sent with each message; borrowed for the chat's lifetime.
+ */
+Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Workflow *workflow,
+                           const Zist_ChatCallbacks *callbacks);
+
+/** Show the active flow's name in the composer and empty state. */
+void zist_chat_set_flow(Zist_Chat *chat, const char *name);
+
+/** Return the chat page container. */
+Ca_Div *zist_chat_page(const Zist_Chat *chat);
+
+/** Send the composer's text through the workflow. */
+void zist_chat_send(Zist_Chat *chat);
+
+/** Send on the next tick, after the focused input has processed the same key press. */
+void zist_chat_request_send(Zist_Chat *chat);
+
+/** Stop the running message. */
+void zist_chat_stop(Zist_Chat *chat);
+
+/** Discard the transcript after the runner's sessions were reset. */
+void zist_chat_clear(Zist_Chat *chat);
+
+/** Refresh the composer's summary after the workflow changed. */
+void zist_chat_workflow_changed(Zist_Chat *chat);
+
+/** Keep the transcript pinned to the newest output while following. */
+void zist_chat_tick(Zist_Chat *chat);
+
+/** Release the transcript. The runner must be destroyed first or outlive no further events. */
+void zist_chat_destroy(Zist_Chat *chat);
+
+extern const char zist_chat_css[];

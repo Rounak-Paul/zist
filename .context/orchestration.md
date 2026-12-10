@@ -1,0 +1,26 @@
+# Orchestration (chat → graph → CLI agents)
+
+- Product goal: one chat box drives a user-built pipeline of Claude Code and Codex agents that use the user's own subscriptions. The graph replaces copying plans, instructions, and skills between CLIs by hand. File tabs are a read-mostly IDE.
+- `src/workflow.c` holds the model. Node kinds: Chat (only one; outputs Message), Document (Text), Skill (Skill), Concat (Text A + Text B → Text), and Agent (inputs Prompt, Instructions, Skills; output Reply). An agent has a provider, an access level (Read/Ask/Edit; None is accepted as Read in the UI), and an optional model. Document and Skill `source_path` values are relative to the flow folder, or to the project root when `scope` is `project` (only files added from the project tree are project-scoped). Links that would form a cycle are rejected. JSON: `{version:1,nodes:[{key,type,x,y,title?,source?,scope?,provider,access,model?}],links:[{from,to,input}]}`.
+- The graph is the active flow's `.zf` (see `flows.md`), saved via `zist_flows_write` about 400 ms after the last change, on close, and before any rename/duplicate/remove/switch (`ZIST_FLOWS_WILL_CHANGE`). An unreadable `.zf` loads as an empty graph and saving is blocked so the file is never overwritten. `zist_runner_set_flow` resets sessions (switching flows starts a new conversation); `zist_runner_move_flow` follows a rename and keeps them.
+- `src/runner.c` (`Zist_Runner`, observer events in `runner.h`) snapshots the workflow for each message. Steps resolve once their inputs settle:
+  - Chat resolves to the message, Document and Skill to file contents, and Concat to its inputs joined with a blank line.
+  - Agents with an empty Prompt are skipped with a notice.
+  - Independent branches run in parallel.
+  - Each Agent node keeps a session across messages. A session resumes when the provider, model, or access changes, and resets when the provider changes.
+  - Agents always open with `isolated=true`.
+  - Instructions and skills go in a preamble (`<instructions>`/`<skills>`) on a session's first prompt, and again whenever they change.
+  - `zist_runner_tick` polls the agents. The editor ticks it and requests frames at 30 Hz while busy.
+- Isolation flags:
+  - Claude: `--setting-sources ""`, `--disable-slash-commands`, `--strict-mcp-config`, plus per-access tools/permission mode.
+  - Codex: `--disable hooks/apps/plugins/memories`, thread config `project_doc_max_bytes:0` and `mcp_servers:{}`, plus a sandbox and approval policy per access level.
+  - Unverified: CLAUDE.md suppression. Codex user skills may still load.
+- Approvals: Claude shows `input.command`, then `file_path`, then the description. Codex shows "command" or "file changes". Codex `userMessage` items are not reported as activity, and other item kinds get labels such as Running or Editing. Consecutive Codex agent messages within one turn are separated by a blank line.
+- `src/chat.c` is the Chat page and observes the runner:
+  - Turns hold agent blocks, each with its own builder so streaming rebuilds one block. A block shows a status dot, title, provider, usage, Markdown reply, activity line, inline Allow/Deny approvals, and errors. Notices appear too.
+  - The composer has a multiline input. Cmd/Ctrl+Enter sends, deferred to the tick so the newline the input inserts is trimmed. Send becomes Stop while running. The + button starts a new chat and resets sessions. A flow summary shows the agents ordered by x position, or errors.
+  - The transcript follows new output until the user scrolls up. It is not persisted.
+- Live-verified on macOS:
+  - Claude haiku → Codex chained across two turns, with session continuity, injected instructions, and usage.
+  - Approval round-trips for both providers.
+  - Stopping a running step (finishes as Cancelled, runner idle).

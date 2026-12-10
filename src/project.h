@@ -17,10 +17,10 @@ typedef struct {
     char *name;
 } Zist_ProjectDocument;
 
+/** A canonical root folder: an open project, or a library such as a flow folder. Only root is required. */
 typedef struct {
     char *root;
     Zist_ProjectEntry *tree;
-    Ca_DynArray instructions, skills;
 } Zist_Project;
 
 typedef enum { ZIST_INSTRUCTION, ZIST_SKILL } Zist_DocumentKind;
@@ -30,10 +30,10 @@ enum { ZIST_DOCUMENT_NAME_LIMIT = 96, ZIST_DOCUMENT_LIMIT = 16384, ZIST_FILE_VIE
 /** Open a directory as the project. A null directory means the current working directory. */
 bool zist_project_open(Zist_Project *project, const char *directory);
 
-/** Rescan project documents and visible folders, preserving expanded branches. */
+/** Rescan visible folders, preserving expanded branches. */
 bool zist_project_refresh(Zist_Project *project);
 
-/** Release project tree and catalog storage. */
+/** Release project tree storage. */
 void zist_project_destroy(Zist_Project *project);
 
 /** Lazily load the children of a project directory once. */
@@ -41,6 +41,9 @@ bool zist_project_expand(const Zist_Project *project, Zist_ProjectEntry *entry);
 
 /** Get the last path component, recognizing the separators used by the platform. */
 const char *zist_project_basename(const char *path);
+
+/** Compare names case-insensitively for ASCII, then bytewise, for stable folder-style sorting. */
+int zist_project_compare_names(const char *a, const char *b);
 
 /** Recognize a Markdown file extension. */
 bool zist_project_is_markdown(const char *path);
@@ -58,10 +61,31 @@ char *zist_project_image_uri(const Zist_Project *project, const char *path);
 bool zist_project_save_file(const Zist_Project *project, const char *path, const char *canonical,
                             const char *original, const char *content, const char **error);
 
-/** Load a complete editable document from its Zist library, or return NULL and a reason. */
+/** Check that name is a portable file or folder name without an extension requirement. */
+bool zist_project_valid_name(const char *name);
+
+/**
+ * List the Markdown documents of one library folder ("instructions" or "skills") under a library root.
+ * @param documents Receives Zist_ProjectDocument entries sorted by name; release with zist_project_clear_documents.
+ */
+bool zist_project_list_documents(const Zist_Project *library, Zist_DocumentKind kind, Ca_DynArray *documents);
+
+/** Release the strings owned by a document list and empty it. */
+void zist_project_clear_documents(Ca_DynArray *documents);
+
+/** Load a complete editable document from its library folder, or return NULL and a reason. */
 char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind kind,
                                  const char *path, const char **note);
 
 /** Save a new named document or update an existing path when the original still matches. */
 char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind kind, const char *path,
                                  const char *name, const char *original, const char *content, const char **error);
+
+/** Create a folder directly inside an existing folder of root if absent, keeping it within root. */
+bool zist_project_ensure_directory(const Zist_Project *project, const char *path);
+
+/** Read a bounded UTF-8 data file such as a flow document, or NULL when absent, binary, or too large. */
+char *zist_project_read_data(const Zist_Project *project, const char *path);
+
+/** Atomically replace or create a data file whose parent folder exists within root. */
+bool zist_project_write_data(const Zist_Project *project, const char *path, const char *content);

@@ -60,6 +60,9 @@ add_executable(zist
     src/navigation.c
     src/project.c
     src/theme.c
+    src/runner.c
+    src/chat.c
+    src/flow.c
     src/workflow.c
 )
 set_target_properties(zist PROPERTIES
