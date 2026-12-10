@@ -10,48 +10,49 @@
 
 _Static_assert(ZIST_DOCUMENT_LIMIT < CA_INPUT_TEXT_MAX, "Zist documents must fit the Causality editor");
 
-static const char zist_navigation_css[] =
-    ".zist-nav-rail { width: 42px; padding: 7px 4px; gap: 5px; flex-shrink: 0;"
-        " overflow: hidden; background: #10191c; border-right: 1px solid #314247; }"
-    ".zist-rail-tab { width: 32px; height: 34px; padding: 2px; flex-shrink: 0;"
-        " justify-content: center; align-items: center; border-radius: 2px;"
-        " background: #162225; color: #9baeac; border: 1px solid #2b4142; }"
-    ".zist-rail-tab:hover { background: #243733; border-color: #66887b; }"
-    ".zist-rail-tab.active { background: #213930; border-color: #7bb396; color: #deffeb; }"
-    ".zist-rail-tab.collapse { height: 26px; }"
-    ".zist-rail-icon { font-size: 16px; color: #c2e3d4; }"
+const char zist_navigation_css[] =
+    ".zist-nav-rail { width: 44px; padding: 8px 6px; gap: 4px; flex-shrink: 0;"
+        " overflow: hidden; background: var(--zist-surface); }"
+    ".zist-rail-tab { width: 32px; height: 32px; padding: 0px; flex-shrink: 0;"
+        " justify-content: center; align-items: center; border-width: 0px; border-radius: 6px;"
+        " background: transparent; color: var(--zist-muted);"
+        " transition: background-color 120ms ease, color 120ms ease; }"
+    ".zist-rail-tab:hover { background: var(--zist-hover); color: var(--zist-text); }"
+    ".zist-rail-tab.active { background: var(--zist-selected); color: var(--zist-accent); }"
+    ".zist-rail-icon { font-size: 16px; }"
     ".zist-rail-spacer { flex-grow: 1; }"
-    ".zist-nav-pane { min-width: 0px; min-height: 0px; overflow: hidden; background: #141e21; }"
-    ".zist-nav-header { width: 100%; padding: 7px 9px; gap: 4px;"
-        " flex-shrink: 0; border-bottom: 1px solid #344549; overflow: hidden; }"
-    ".zist-nav-title { color: #d8ede6; font-size: 14px; font-weight: bold; }"
-    ".zist-project-name { color: #9bbab0; font-size: 12px; }"
-    ".zist-nav-actions { gap: 5px; align-items: center; }"
-    ".zist-nav-small { height: 24px; padding: 0px 7px; font-size: 11px; }"
-    ".zist-nav-list { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 4px 0px;"
+    ".zist-nav-pane { min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-surface); }"
+    ".zist-nav-header { width: 100%; padding: 10px 8px 6px 14px; gap: 2px; flex-shrink: 0; overflow: hidden; }"
+    ".zist-nav-heading { width: 100%; height: 26px; gap: 2px; align-items: center; }"
+    ".zist-nav-title { flex-grow: 1; min-width: 0px; color: var(--zist-text); font-size: 13px; font-weight: bold; }"
+    ".zist-project-name { color: var(--zist-muted); font-size: 11px; }"
+    ".zist-nav-actions { gap: 4px; align-items: center; }"
+    ".zist-nav-list { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 2px 6px 8px 6px;"
         " overflow-y: auto; overflow-x: hidden; }"
-    ".zist-nav-row { width: 100%; height: 24px; flex-shrink: 0; gap: 5px; padding: 0px 8px;"
-        " align-items: center; justify-content: start; border-radius: 0px; overflow: hidden;"
-        " background: transparent; color: #c3d6d2; }"
-    ".zist-nav-row:hover { background: #213432; }"
-    ".zist-nav-row.selected { background: #29433b; }"
-    ".zist-nav-icon { width: 23px; flex-shrink: 0; color: #91c0a8; font-size: 12px; }"
-    ".zist-nav-name { color: #d6e5df; font-size: 12px; }"
-    ".zist-nav-hint { padding: 8px; color: #9eb4af; font-size: 11px; }"
-    ".zist-nav-details { padding: 8px; gap: 5px; flex-shrink: 0; width: 100%;"
-        " border-top: 1px solid #344549; background: #111b1e; overflow: hidden; }"
-    ".zist-nav-path { color: #a9c2bb; font-size: 11px; }"
+    ".zist-nav-row { width: 100%; height: 26px; flex-shrink: 0; gap: 6px; padding: 0px 8px;"
+        " align-items: center; justify-content: start; border-width: 0px; border-radius: 5px; overflow: hidden;"
+        " background: transparent; transition: background-color 100ms ease; }"
+    ".zist-nav-row:hover { background: var(--zist-hover); }"
+    ".zist-nav-row.selected { background: var(--zist-selected); }"
+    ".zist-nav-chevron { width: 12px; flex-shrink: 0; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-nav-icon { width: 16px; flex-shrink: 0; color: var(--zist-muted); font-size: 13px; }"
+    ".zist-nav-icon.folder { color: #7fae98; }"
+    ".zist-nav-name { min-width: 0px; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-nav-row.selected .zist-nav-name { color: var(--zist-text); }"
+    ".zist-nav-hint { padding: 6px 14px; color: var(--zist-muted); font-size: 11px; }"
+    ".zist-nav-status { padding-top: 4px; color: var(--zist-warn); font-size: 11px; }"
+    ".zist-nav-details { margin: 0px 8px 8px 8px; padding: 10px; gap: 8px; flex-shrink: 0;"
+        " border-radius: 7px; background: var(--zist-raised); overflow: hidden; }"
+    ".zist-nav-path { color: var(--zist-muted); font-size: 11px; }"
     ".zist-nav-edit { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px;"
-        " overflow: hidden; padding: 9px; gap: 8px; }"
-    ".zist-nav-input { width: 100%; background: #0d1619; color: #d6e5df;"
-        " font-size: 12px; border: 1px solid #3b5454; border-radius: 2px; padding: 6px; }"
-    ".zist-nav-input:focus { border-color: #7bb396; }"
-    ".zist-nav-body { flex-grow: 1; flex-basis: 1px; min-height: 48px; }";
+        " overflow: hidden; padding: 4px 8px 10px 8px; gap: 8px; }"
+    ".zist-nav-body { flex-grow: 1; flex-basis: 1px; min-height: 48px; }"
+    ".zist-nav-buttons { gap: 4px; align-items: center; justify-content: end; }";
 
 typedef enum { TAB_FILES, TAB_INSTRUCTIONS, TAB_SKILLS, TAB_COUNT } Tab;
 
 static const char *const tab_titles[] = {"Files", "Instructions", "Skills"};
-static const char *const tab_icons[] = {CA_ICON_NF_OCT_FILE_DIRECTORY, CA_ICON_NF_OCT_BOOK, CA_ICON_NF_OCT_CPU};
+static const char *const tab_icons[] = {CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_BOOK, CA_ICON_NF_COD_CHIP};
 
 typedef struct RowAction {
     struct RowAction *next;
@@ -63,7 +64,6 @@ typedef struct RowAction {
 
 struct Zist_Navigation {
     Ca_Instance *instance;
-    Ca_Stylesheet *style;
     Ca_FileBrowser *picker;
     Ca_Div *pane;
     Ca_Button *tabs[TAB_COUNT], *collapse;
@@ -139,7 +139,8 @@ static void update_rail(Zist_Navigation *navigation)
                      "zist-rail-tab active" : "zist-rail-tab");
     }
     ca_set_hidden(navigation->pane, navigation->collapsed);
-    ca_set_text(navigation->collapse, navigation->collapsed ? "»" : "«");
+    ca_set_text(navigation->collapse, navigation->collapsed ?
+                CA_ICON_NF_COD_LAYOUT_SIDEBAR_LEFT_OFF : CA_ICON_NF_COD_LAYOUT_SIDEBAR_LEFT);
 }
 
 /** Switch to a tab or collapse the pane when its already-active tab is clicked. */
@@ -155,14 +156,11 @@ static void select_tab(Ca_Button *button, void *context)
     if (!navigation->collapsed) ca_div_invalidate(navigation->pane);
 }
 
-/** Toggle the Inspector pane while leaving the project rail available. */
+/** Toggle the Inspector pane from its rail button. */
 static void toggle_pane(Ca_Button *button, void *context)
 {
     (void)button;
-    Zist_Navigation *navigation = context;
-    navigation->collapsed = !navigation->collapsed;
-    update_rail(navigation);
-    if (!navigation->collapsed) ca_div_invalidate(navigation->pane);
+    zist_navigation_toggle(context);
 }
 
 /** Defer a project switch until the pane's next layout, outside UI input dispatch. */
@@ -355,30 +353,30 @@ static void draw_editor(Zist_Navigation *navigation)
         ca_text(&(Ca_TextDesc){.text = zist_project_basename(draft->path), .wrap = true, .style = "zist-nav-path"});
     } else {
         draft->name_input = ca_input(&(Ca_InputDesc){
-            .text = draft->name, .placeholder = "Document name", .height = 28,
-            .max_length = ZIST_DOCUMENT_NAME_LIMIT, .style = "zist-nav-input",
+            .text = draft->name, .placeholder = draft->tab == TAB_SKILLS ? "Skill name" : "Instruction name",
+            .height = 30, .max_length = ZIST_DOCUMENT_NAME_LIMIT, .style = "zist-input",
             .on_change = draft_changed, .change_data = &draft->name,
         });
     }
     draft->content_input = ca_input(&(Ca_InputDesc){
         .text = draft->content, .placeholder = "Write Markdown…", .multiline = true,
-        .max_length = ZIST_DOCUMENT_LIMIT, .style = "zist-nav-input zist-nav-body",
+        .max_length = ZIST_DOCUMENT_LIMIT, .style = "zist-input zist-nav-body",
         .on_change = draft_changed, .change_data = &draft->content,
     });
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-actions"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Save", .height = 24, .style = "zist-button zist-nav-small",
-        .on_click = save_document, .click_data = navigation});
-    ca_btn_end();
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Cancel", .height = 24, .style = "zist-button zist-nav-small",
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-buttons"});
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Cancel", .style = "zist-button",
         .on_click = cancel_document, .click_data = navigation});
+    ca_btn_end();
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Save", .style = "zist-button primary",
+        .on_click = save_document, .click_data = navigation});
     ca_btn_end();
     ca_div_end();
     ca_div_end();
 }
 
-/** Draw one keyboard-focusable file tree or document catalog row. */
+/** Draw one file tree or document catalog row with an optional disclosure chevron. */
 static void draw_row(Zist_Navigation *navigation, Zist_ProjectEntry *entry, const char *path,
-                     const char *name, const char *icon, unsigned depth)
+                     const char *name, const char *chevron, const char *icon, const char *icon_style, unsigned depth)
 {
     RowAction *row = malloc(sizeof(*row));
     if (!row) return;
@@ -386,13 +384,14 @@ static void draw_row(Zist_Navigation *navigation, Zist_ProjectEntry *entry, cons
                        .path = path, .name = name, .tab = navigation->tab};
     navigation->rows = row;
     const char *selected = navigation->selected[navigation->tab].path;
-    ca_btn_begin(&(Ca_BtnDesc){.height = 24, .style = selected && !strcmp(selected, path) ?
+    ca_btn_begin(&(Ca_BtnDesc){.height = 26, .style = selected && !strcmp(selected, path) ?
         "zist-nav-row selected" : "zist-nav-row", .on_click = select_row, .click_data = row});
     if (depth) {
-        ca_div_begin(&(Ca_DivDesc){.width = (float)(depth > 12 ? 12 : depth) * 11.0f});
+        ca_div_begin(&(Ca_DivDesc){.width = (float)(depth > 12 ? 12 : depth) * 12.0f});
         ca_div_end();
     }
-    ca_text(&(Ca_TextDesc){.text = icon, .style = "zist-nav-icon"});
+    if (chevron) ca_text(&(Ca_TextDesc){.text = chevron, .style = "zist-nav-chevron"});
+    ca_text(&(Ca_TextDesc){.text = icon, .style = icon_style});
     ca_text(&(Ca_TextDesc){.text = name, .style = "zist-nav-name"});
     ca_btn_end();
 }
@@ -403,13 +402,14 @@ static void draw_tree(Zist_Navigation *navigation, Zist_ProjectEntry *directory,
     Zist_ProjectEntry **children = directory->children.data;
     for (size_t i = 0; i < directory->children.count; ++i) {
         Zist_ProjectEntry *entry = children[i];
-        const char *icon = CA_ICON_NF_OCT_FILE_CODE;
-        if (entry->kind == ZIST_DIRECTORY) {
-            icon = entry->expanded ? "▾ " CA_ICON_NF_FA_FOLDER_OPEN : "▸ " CA_ICON_NF_FA_FOLDER;
-        } else if (entry->kind == ZIST_LINK) {
-            icon = "↗";
-        }
-        draw_row(navigation, entry, entry->path, entry->name, icon, depth);
+        bool folder = entry->kind == ZIST_DIRECTORY;
+        const char *chevron = folder ? entry->expanded ? CA_ICON_NF_COD_CHEVRON_DOWN : CA_ICON_NF_COD_CHEVRON_RIGHT : "";
+        const char *icon = CA_ICON_NF_COD_FILE;
+        if (folder) icon = entry->expanded ? CA_ICON_NF_COD_FOLDER_OPENED : CA_ICON_NF_COD_FOLDER;
+        else if (entry->kind == ZIST_LINK) icon = CA_ICON_NF_COD_FILE_SYMLINK_FILE;
+        else if (zist_project_is_markdown(entry->name)) icon = CA_ICON_NF_COD_MARKDOWN;
+        draw_row(navigation, entry, entry->path, entry->name, chevron, icon,
+                 folder ? "zist-nav-icon folder" : "zist-nav-icon", depth);
         if (entry->expanded) {
             if (entry->unreadable) ca_text(&(Ca_TextDesc){.text = "Folder unavailable", .style = "zist-nav-hint"});
             else draw_tree(navigation, entry, depth + 1);
@@ -430,13 +430,15 @@ static void draw_document_actions(Zist_Navigation *navigation)
 
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-details"});
     ca_text(&(Ca_TextDesc){.text = selection->path, .wrap = true, .style = "zist-nav-path"});
-    if (note) ca_text(&(Ca_TextDesc){.text = note, .wrap = true, .style = "zist-nav-path"});
+    if (note) ca_text(&(Ca_TextDesc){.text = note, .wrap = true, .style = "zist-nav-status"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-actions"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = skill ? "+ Skill node" : "+ Instruction node", .height = 24,
-        .style = "zist-button zist-nav-small", .on_click = add_selected, .click_data = navigation,
+    Ca_Button *add = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_ADD "  Add to graph",
+        .style = "zist-button primary", .on_click = add_selected, .click_data = navigation,
         .disabled = !available});
     ca_btn_end();
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Edit", .height = 24, .style = "zist-button zist-nav-small",
+    ca_tooltip_for_widget(add, &(Ca_TooltipDesc){.text = skill ? "Add a Skill node linked to this file" :
+                                                 "Add a Markdown node linked to this file"});
+    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_EDIT "  Edit", .style = "zist-button",
         .on_click = edit_document, .click_data = navigation, .disabled = !available || navigation->draft.active});
     ca_btn_end();
     ca_div_end();
@@ -469,26 +471,31 @@ static void build_pane(Ca_Div *pane, void *context)
     }
 
     const char *name = zist_project_basename(navigation->project.root);
+    bool library = navigation->tab != TAB_FILES;
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-header"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-heading"});
     ca_text(&(Ca_TextDesc){.text = tab_titles[navigation->tab], .style = "zist-nav-title"});
+    if (library) {
+        Ca_Button *create = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_NEW_FILE, .style = "zist-button icon",
+            .on_click = create_document, .click_data = navigation, .disabled = navigation->draft.active});
+        ca_btn_end();
+        ca_tooltip_for_widget(create, &(Ca_TooltipDesc){
+            .text = navigation->tab == TAB_SKILLS ? "New skill" : "New instruction"});
+    }
+    Ca_Button *refresh = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_REFRESH, .style = "zist-button icon",
+        .on_click = refresh_project, .click_data = navigation});
+    ca_btn_end();
+    ca_tooltip_for_widget(refresh, &(Ca_TooltipDesc){.text = "Refresh"});
+    Ca_Button *open = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_FOLDER_OPENED, .style = "zist-button icon",
+        .on_click = choose_folder, .click_data = navigation, .disabled = navigation->draft.active});
+    ca_btn_end();
+    ca_tooltip_for_widget(open, &(Ca_TooltipDesc){.text = "Open project folder"});
+    ca_div_end();
     Ca_Label *root = ca_text(&(Ca_TextDesc){.text = *name ? name : navigation->project.root,
                                             .style = "zist-project-name"});
     ca_tooltip_for_widget(root, &(Ca_TooltipDesc){.text = navigation->project.root});
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-actions"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Open folder", .height = 24, .style = "zist-button zist-nav-small",
-                              .on_click = choose_folder, .click_data = navigation, .disabled = navigation->draft.active});
-    ca_btn_end();
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Refresh", .height = 24, .style = "zist-button zist-nav-small",
-                              .on_click = refresh_project, .click_data = navigation});
-    ca_btn_end();
-    ca_div_end();
-    if (navigation->tab != TAB_FILES && !navigation->draft.active) {
-        ca_btn_begin(&(Ca_BtnDesc){.text = navigation->tab == TAB_SKILLS ? "+ New skill" : "+ New instruction",
-            .height = 24, .style = "zist-button zist-nav-small", .on_click = create_document, .click_data = navigation});
-        ca_btn_end();
-    }
     if (navigation->status) {
-        ca_text(&(Ca_TextDesc){.text = navigation->status, .wrap = true, .style = "zist-nav-path"});
+        ca_text(&(Ca_TextDesc){.text = navigation->status, .wrap = true, .style = "zist-nav-status"});
     }
     ca_div_end();
 
@@ -498,7 +505,7 @@ static void build_pane(Ca_Div *pane, void *context)
     }
 
     ca_reconcile_key(tab_titles[navigation->tab]);
-    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-list"});
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-list zist-scroll"});
     if (navigation->tab == TAB_FILES) {
         draw_tree(navigation, navigation->project.tree, 0);
         if (!navigation->project.tree->children.count) {
@@ -509,12 +516,14 @@ static void build_pane(Ca_Div *pane, void *context)
         const Ca_DynArray *catalog = skills ? &navigation->project.skills : &navigation->project.instructions;
         const Zist_ProjectDocument *documents = catalog->data;
         for (size_t i = 0; i < catalog->count; ++i) {
-            draw_row(navigation, NULL, documents[i].path, documents[i].name,
-                     skills ? tab_icons[TAB_SKILLS] : tab_icons[TAB_INSTRUCTIONS], 0);
+            draw_row(navigation, NULL, documents[i].path, documents[i].name, NULL,
+                     skills ? tab_icons[TAB_SKILLS] : tab_icons[TAB_INSTRUCTIONS], "zist-nav-icon", 0);
         }
         if (!catalog->count) {
-            ca_text(&(Ca_TextDesc){.text = skills ? "Create a skill to reuse its Markdown in the graph." :
-                "Create an instruction to use it in the graph.", .wrap = true, .style = "zist-nav-hint"});
+            ca_text(&(Ca_TextDesc){.text = skills ?
+                "No skills yet. Create one with the new file button to reuse its Markdown in the graph." :
+                "No instructions yet. Create one with the new file button to use it in the graph.",
+                .wrap = true, .style = "zist-nav-hint"});
         }
     }
     ca_div_end();
@@ -530,8 +539,7 @@ Zist_Navigation *zist_navigation_create(Ca_Instance *instance, const char *direc
     navigation->add_node = add_node;
     navigation->open_file = open_file;
     navigation->context = context;
-    navigation->style = ca_css_parse(zist_navigation_css);
-    if (!navigation->style || !zist_project_open(&navigation->project, directory)) {
+    if (!zist_project_open(&navigation->project, directory)) {
         zist_navigation_destroy(navigation);
         return NULL;
     }
@@ -540,8 +548,7 @@ Zist_Navigation *zist_navigation_create(Ca_Instance *instance, const char *direc
 
 void zist_navigation_mount_rail(Zist_Navigation *navigation)
 {
-    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-rail",
-        .stylesheet = navigation->style});
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-rail"});
     for (size_t i = 0; i < TAB_COUNT; ++i) {
         navigation->tab_actions[i] = (struct TabAction){.navigation = navigation, .tab = (Tab)i};
         navigation->tabs[i] = ca_btn_begin(&(Ca_BtnDesc){
@@ -553,19 +560,30 @@ void zist_navigation_mount_rail(Zist_Navigation *navigation)
     }
     ca_div_begin(&(Ca_DivDesc){.style = "zist-rail-spacer"});
     ca_div_end();
-    navigation->collapse = ca_btn_begin(&(Ca_BtnDesc){.text = "«", .style = "zist-rail-tab collapse",
-        .on_click = toggle_pane, .click_data = navigation});
+    navigation->collapse = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_LAYOUT_SIDEBAR_LEFT,
+        .style = "zist-rail-tab", .on_click = toggle_pane, .click_data = navigation});
     ca_btn_end();
-    ca_tooltip_for_widget(navigation->collapse, &(Ca_TooltipDesc){.text = "Toggle Inspector"});
+#ifdef __APPLE__
+    ca_tooltip_for_widget(navigation->collapse, &(Ca_TooltipDesc){.text = "Toggle sidebar (⌘B)"});
+#else
+    ca_tooltip_for_widget(navigation->collapse, &(Ca_TooltipDesc){.text = "Toggle sidebar (Ctrl+B)"});
+#endif
     ca_div_end();
 }
 
 bool zist_navigation_mount_pane(Zist_Navigation *navigation)
 {
-    navigation->pane = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-pane",
-        .stylesheet = navigation->style});
+    navigation->pane = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-pane"});
     ca_div_end();
     return ca_div_set_builder(navigation->pane, build_pane, navigation) != NULL;
+}
+
+void zist_navigation_toggle(Zist_Navigation *navigation)
+{
+    if (!navigation || !navigation->pane) return;
+    navigation->collapsed = !navigation->collapsed;
+    update_rail(navigation);
+    if (!navigation->collapsed) ca_div_invalidate(navigation->pane);
 }
 
 bool zist_navigation_is_editing(const Zist_Navigation *navigation)
@@ -589,6 +607,5 @@ void zist_navigation_destroy(Zist_Navigation *navigation)
     clear_draft(navigation);
     free(navigation->pending_root);
     zist_project_destroy(&navigation->project);
-    ca_css_destroy(navigation->style);
     free(navigation);
 }

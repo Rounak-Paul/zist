@@ -20,6 +20,9 @@ void zist_navigation_mount_rail(Zist_Navigation *navigation);
 /** Mount navigation's collapsible Inspector as a child of the workspace splitter. */
 bool zist_navigation_mount_pane(Zist_Navigation *navigation);
 
+/** Collapse or restore the Inspector pane while keeping the rail visible. */
+void zist_navigation_toggle(Zist_Navigation *navigation);
+
 /** Report whether there is an open document draft. */
 bool zist_navigation_is_editing(const Zist_Navigation *navigation);
 
@@ -28,3 +31,5 @@ void zist_navigation_close_picker(Zist_Navigation *navigation);
 
 /** Release project navigation and its catalogs after the window is destroyed. */
 void zist_navigation_destroy(Zist_Navigation *navigation);
+
+extern const char zist_navigation_css[];

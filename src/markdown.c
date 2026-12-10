@@ -9,31 +9,30 @@
 
 const char zist_markdown_css[] =
     ".zist-md-flow { width: 100%; flex-wrap: wrap; align-items: center; }"
-    ".zist-md-text { max-width: 100%; color: #cee2da; font-size: 15px; }"
+    ".zist-md-text { max-width: 100%; color: var(--zist-text); font-size: 15px; }"
     ".zist-md-text.bold { font-weight: bold; }"
     ".zist-md-text.italic { font-style: italic; }"
     ".zist-md-text.strike { text-decoration: line-through; }"
-    ".zist-md-text.code { color: #efd49c; background: #213032; }"
+    ".zist-md-text.code { color: #efd49c; background: var(--zist-raised); }"
     ".zist-md-text.title1 { font-size: 30px; }"
     ".zist-md-text.title2 { font-size: 24px; }"
     ".zist-md-text.title3 { font-size: 19px; }"
     ".zist-md-text.title4 { font-size: 16px; }"
-    ".zist-md-text.column-title { color: #a9dbc0; }"
+    ".zist-md-text.column-title { color: var(--zist-text); }"
     ".zist-md-stack { width: 100%; gap: 7px; }"
-    ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; background: #192527;"
-        " border-left: 2px solid #62937e; }"
+    ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; border-radius: 6px; background: var(--zist-surface); }"
     ".zist-md-list { width: 100%; padding-left: 14px; gap: 3px; }"
     ".zist-md-item { width: 100%; gap: 6px; }"
-    ".zist-md-code { width: 100%; padding: 10px; background: #101b1e; border: 1px solid #2b4142; }"
+    ".zist-md-code { width: 100%; padding: 12px; border-radius: 7px; background: var(--zist-surface); }"
     ".zist-md-code-text { width: 100%; font-size: 13px; color: #d8dfb9; }"
-    ".zist-md-rule { width: 100%; height: 1px; background: #3a5451; }"
-    ".zist-md-table { width: 100%; border: 1px solid #304645; }"
-    ".zist-md-row { width: 100%; border-bottom: 1px solid #304645; }"
+    ".zist-md-rule { width: 100%; height: 1px; background: var(--zist-edge); }"
+    ".zist-md-table { width: 100%; border-radius: 6px; background: var(--zist-surface); }"
+    ".zist-md-row { width: 100%; border-bottom: 1px solid #1f292c; }"
     ".zist-md-cell { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-wrap: wrap;"
-        " padding: 5px 7px; border-right: 1px solid #304645; }"
-    ".zist-md-link { max-width: 100%; color: #9fddc2; background: transparent; padding: 0px;"
+        " padding: 6px 9px; }"
+    ".zist-md-link { max-width: 100%; color: var(--zist-accent); background: transparent; padding: 0px;"
         " border-width: 0px; border-radius: 0px; font-size: 15px; }"
-    ".zist-md-link:hover { color: #ecfff5; background: #263d36; }";
+    ".zist-md-link:hover { color: #c9f2dd; background: var(--zist-accent-soft); }";
 
 struct Zist_MarkdownLink {
     Zist_MarkdownLink *next;

@@ -2,6 +2,7 @@
 #include "markdown.h"
 #include "document_editor.h"
 #include "project.h"
+#include "theme.h"
 
 #include <ca_icons.h>
 #include <ca_webview.h>
@@ -11,30 +12,37 @@
 #include <string.h>
 
 const char zist_file_workspace_css[] =
-    ".zist-ws-tabs { width: 100%; height: 35px; flex-shrink: 0; gap: 2px;"
-        " align-items: center; padding: 3px 5px; overflow-x: auto; overflow-y: hidden;"
-        " background: #182428; border-bottom: 1px solid #344549; }"
-    ".zist-ws-tab { align-items: center; flex-shrink: 0; background: #131e21; border-top: 2px solid #26373a; }"
-    ".zist-ws-tab.active { background: #243732; border-top-color: #91c7ac; }"
-    ".zist-ws-tab-btn { max-width: 175px; padding: 0px 8px; border-width: 0px; border-radius: 0px;"
-        " background: transparent; color: #d2e7dd; font-size: 12px; }"
-    ".zist-ws-tab-btn:hover { background: #2d4640; }"
+    ".zist-ws-tabs { width: 100%; height: 36px; flex-shrink: 0; gap: 2px;"
+        " align-items: end; padding: 0px 6px; overflow-x: auto; overflow-y: hidden;"
+        " background: var(--zist-surface); }"
+    ".zist-ws-tab { height: 32px; padding: 0px 4px; gap: 2px; align-items: center; flex-shrink: 0;"
+        " border-top-left-radius: 7px; border-top-right-radius: 7px; background: transparent;"
+        " transition: background-color 120ms ease; }"
+    ".zist-ws-tab:hover { background: var(--zist-hover); }"
+    ".zist-ws-tab.active { background: var(--zist-bg); }"
+    ".zist-ws-tab-btn { max-width: 180px; height: 26px; padding: 0px 8px; border-width: 0px; border-radius: 5px;"
+        " background: transparent; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-ws-tab.active .zist-ws-tab-btn { color: var(--zist-text); }"
+    ".zist-ws-tab-close { width: 20px; height: 20px; padding: 0px; justify-content: center; border-width: 0px;"
+        " border-radius: 4px; background: transparent; color: var(--zist-faint); font-size: 12px; }"
+    ".zist-ws-tab-close:hover { background: var(--zist-selected); color: var(--zist-text); }"
+    ".zist-ws-dirty { color: var(--zist-warn); font-size: 10px; }"
     ".zist-ws-file { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow: hidden;"
-        " background: #0e171a; }"
-    ".zist-ws-tools { width: 100%; flex-shrink: 0; padding: 6px 9px; gap: 5px; align-items: center;"
-        " flex-wrap: wrap; background: #141e21; border-bottom: 1px solid #344549; }"
-    ".zist-ws-path { flex-grow: 1; min-width: 0px; font-size: 12px; color: #a9c2bb; }"
-    ".zist-ws-alert { width: 100%; padding: 6px 9px; gap: 7px; align-items: center; flex-wrap: wrap;"
-        " background: #332b21; }"
-    ".zist-ws-alert-text { color: #f2cd80; font-size: 12px; }"
+        " background: var(--zist-bg); }"
+    ".zist-ws-tools { width: 100%; height: 38px; flex-shrink: 0; padding: 0px 10px 0px 16px; gap: 6px;"
+        " align-items: center; background: var(--zist-bg); }"
+    ".zist-ws-path { flex-grow: 1; min-width: 0px; font-size: 11px; color: var(--zist-muted); }"
+    ".zist-ws-alert { margin: 0px 12px 8px 12px; padding: 6px 6px 6px 12px; gap: 6px; align-items: center;"
+        " flex-wrap: wrap; border-radius: 6px; background: var(--zist-warn-soft); }"
+    ".zist-ws-alert-text { flex-grow: 1; min-width: 0px; color: var(--zist-warn); font-size: 12px; }"
     ".zist-ws-header { width: 100%; flex-shrink: 0; }"
     ".zist-ws-body { position: absolute; top: 38px; bottom: 0px; left: 0px; right: 0px; overflow: hidden; }"
-    ".zist-ws-input { width: 100%; height: 100%; min-width: 0px; min-height: 0px; padding: 12px;"
-        " border-width: 0px; border-radius: 0px; background: #10191c; color: #dbeee5;"
+    ".zist-ws-input { width: 100%; height: 100%; min-width: 0px; min-height: 0px; padding: 12px 18px;"
+        " border-width: 0px; border-radius: 0px; background: var(--zist-bg); color: var(--zist-text);"
         " font-size: 14px; }"
     ".zist-ws-scroll { width: 100%; height: 100%; min-width: 0px; min-height: 0px;"
         " padding: 18px; overflow-y: auto; overflow-x: hidden; }"
-    ".zist-ws-source-text { width: 100%; font-size: 14px; color: #dbeee5; }";
+    ".zist-ws-source-text { width: 100%; font-size: 14px; color: var(--zist-text); }";
 
 typedef struct FileTab FileTab;
 
@@ -336,8 +344,7 @@ static void update_dirty(Zist_FileWorkspace *workspace)
 {
     if (workspace->active_tab_label)
         ca_set_text(workspace->active_tab_label, workspace->active->dirty ? "●" : "");
-    if (workspace->save_button)
-        ca_set_disabled(workspace->save_button, !workspace->active->dirty);
+    zist_button_set_enabled(workspace->save_button, "zist-button", workspace->active->dirty);
 }
 
 /** Update the status and controls after a file's source buffer changes. */
@@ -482,11 +489,11 @@ static void build_alerts(Ca_Div *pane, void *context)
     ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-alert"});
     ca_text(&(Ca_TextDesc){.text = status, .wrap = true, .style = "zist-ws-alert-text"});
     if (workspace->confirm_close) {
-        ca_btn_begin(&(Ca_BtnDesc){.text = "Discard and close", .height = 24, .style = "zist-button",
-            .on_click = discard_file, .click_data = workspace});
-        ca_btn_end();
-        ca_btn_begin(&(Ca_BtnDesc){.text = "Keep editing", .height = 24, .style = "zist-button",
+        ca_btn_begin(&(Ca_BtnDesc){.text = "Keep editing", .style = "zist-button",
             .on_click = cancel_close, .click_data = workspace});
+        ca_btn_end();
+        ca_btn_begin(&(Ca_BtnDesc){.text = "Discard and close", .style = "zist-button danger",
+            .on_click = discard_file, .click_data = workspace});
         ca_btn_end();
     }
     ca_div_end();
@@ -504,9 +511,15 @@ static void build_header(Ca_Div *pane, void *context)
     ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tools"});
     ca_text(&(Ca_TextDesc){.text = tab->path, .style = "zist-ws-path"});
     if (tab->editable) {
-        workspace->save_button = ca_btn_begin(&(Ca_BtnDesc){.text = "Save", .height = 25,
-            .style = "zist-button", .disabled = !tab->dirty, .on_click = save_file, .click_data = workspace});
+        workspace->save_button = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_SAVE "  Save",
+            .style = tab->dirty ? "zist-button" : "zist-button disabled", .disabled = !tab->dirty,
+            .on_click = save_file, .click_data = workspace});
         ca_btn_end();
+#ifdef __APPLE__
+        ca_tooltip_for_widget(workspace->save_button, &(Ca_TooltipDesc){.text = "Save (⌘S)"});
+#else
+        ca_tooltip_for_widget(workspace->save_button, &(Ca_TooltipDesc){.text = "Save (Ctrl+S)"});
+#endif
     }
     ca_div_end();
     workspace->alerts = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .inline_style = "flex-shrink: 0;"});
@@ -682,7 +695,7 @@ static void build_tabs(Ca_Div *pane, void *context)
     }
     workspace->active_tab_label = NULL;
     ca_div_begin(&(Ca_DivDesc){.style = workspace->active ? "zist-ws-tab" : "zist-ws-tab active"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_OCT_GIT_BRANCH "  Graph", .height = 25,
+    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph",
         .style = "zist-ws-tab-btn", .on_click = show_graph, .click_data = workspace});
     ca_btn_end();
     ca_div_end();
@@ -691,16 +704,21 @@ static void build_tabs(Ca_Div *pane, void *context)
         FileTab *tab = tabs[i];
         bool active = tab == workspace->active;
         ca_div_begin(&(Ca_DivDesc){.style = active ? "zist-ws-tab active" : "zist-ws-tab"});
-        Ca_Button *tab_button = ca_btn_begin(&(Ca_BtnDesc){.height = 25,
+        Ca_Button *tab_button = ca_btn_begin(&(Ca_BtnDesc){
             .text = zist_project_basename(tab->path), .style = "zist-ws-tab-btn",
             .on_click = show_file, .click_data = tab});
         ca_btn_end();
         ca_tooltip_for_widget(tab_button, &(Ca_TooltipDesc){.text = tab->canonical ? tab->canonical : tab->path});
-        Ca_Label *dirty = ca_text(&(Ca_TextDesc){.text = tab->dirty ? "●" : "", .style = "zist-ws-alert-text"});
+        Ca_Label *dirty = ca_text(&(Ca_TextDesc){.text = tab->dirty ? "●" : "", .style = "zist-ws-dirty"});
         if (active) workspace->active_tab_label = dirty;
-        ca_btn_begin(&(Ca_BtnDesc){.text = "×", .height = 25, .style = "zist-ws-tab-btn",
+        Ca_Button *close = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CLOSE, .style = "zist-ws-tab-close",
             .on_click = close_tab, .click_data = tab});
         ca_btn_end();
+#ifdef __APPLE__
+        ca_tooltip_for_widget(close, &(Ca_TooltipDesc){.text = "Close (⌘W)"});
+#else
+        ca_tooltip_for_widget(close, &(Ca_TooltipDesc){.text = "Close (Ctrl+W)"});
+#endif
         ca_div_end();
     }
 }

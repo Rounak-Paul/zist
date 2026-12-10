@@ -59,6 +59,7 @@ add_executable(zist
     "${editor_page}"
     src/navigation.c
     src/project.c
+    src/theme.c
     src/workflow.c
 )
 set_target_properties(zist PROPERTIES

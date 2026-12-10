@@ -6,9 +6,11 @@
 #include "navigation.h"
 #include "file_workspace.h"
 #include "markdown.h"
+#include "theme.h"
 #include "workflow.h"
 
 #include <ca_components.h>
+#include <ca_icons.h>
 #include <ca_node_graph.h>
 #include <uv.h>
 #include <math.h>
@@ -19,52 +21,49 @@
 static const char *const agent_inputs[] = {"Instructions", "Context", "Skills"};
 static const char *const concat_inputs[] = {"Text A", "Text B"};
 static const Zist_NodeType types[] = {
-    {.name = "Markdown", .accent = 0x28473DFF, .output = "Text"},
-    {.name = "Agent", .accent = 0x4C3D29FF, .inputs = agent_inputs, .input_count = 3, .output = "Reply"},
-    {.name = "Concat", .accent = 0x2C4054FF, .inputs = concat_inputs, .input_count = 2, .output = "Text"},
+    {.name = "Markdown", .accent = 0x223D35FF, .output = "Text"},
+    {.name = "Agent", .accent = 0x3F3426FF, .inputs = agent_inputs, .input_count = 3, .output = "Reply"},
+    {.name = "Concat", .accent = 0x24364AFF, .inputs = concat_inputs, .input_count = 2, .output = "Text"},
 };
 
-static const Zist_NodeType skill_type = {.name = "Skill", .accent = 0x453756FF, .output = "Skill"};
+static const char *const type_labels[] = {
+    CA_ICON_NF_COD_MARKDOWN "  Markdown", CA_ICON_NF_COD_SPARKLE "  Agent", CA_ICON_NF_COD_COMBINE "  Concat",
+};
+
+static const Zist_NodeType skill_type = {.name = "Skill", .accent = 0x372E4CFF, .output = "Skill"};
+
+static const char preview_label[] = CA_ICON_NF_COD_PLAY "  Preview";
+static const char stop_label[] = CA_ICON_NF_COD_DEBUG_STOP "  Stop";
 
 static const char editor_css[] =
-    ".ca-titlebar { height: 34px; background: #141e21; border-bottom: 1px solid #344549; }"
-    ".ca-titlebar-title { color: #d8ede6; font-size: 12px; }"
-    ".ca-titlebar-control { color: #b3d7c8; }"
-    ".ca-titlebar-control:hover { background: #283e3a; color: #e1f3eb; }"
-    ".ca-titlebar-control:active { background: #334f46; }"
-    ".ca-titlebar-close:hover { background: #733b43; color: #fff2f3; }"
-    ".zist-root { overflow: hidden; background: #101619; }"
     ".zist-editor-split { height: 100%; flex-grow: 1; flex-basis: 1px;"
-        " min-width: 0px; min-height: 0px; overflow: hidden; background: #28383b; }"
-    ".zist-workspace { height: 100%; flex-grow: 1; min-width: 0px; min-height: 0px; overflow: hidden; }"
+        " min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-surface); }"
+    ".zist-workspace { height: 100%; flex-grow: 1; min-width: 0px; min-height: 0px; overflow: hidden;"
+        " background: var(--zist-bg); }"
     ".zist-graph-page { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
-        " overflow: hidden; background: #0b1215; }"
-    ".zist-toolbar { width: 100%; min-height: 45px; padding: 8px 12px; gap: 6px; flex-wrap: wrap;"
-        " align-items: center; flex-shrink: 0; background: #141e21; border-bottom: 1px solid #344549; }"
-    ".zist-separator { width: 1px; height: 21px; margin: 0px 3px;"
-        " flex-shrink: 0; background: #344549; }"
-    ".zist-button { background: #192629; color: #d0e9df; border: 1px solid #3b5454;"
-        " border-radius: 2px; padding: 0px 9px; font-size: 12px; flex-shrink: 0; }"
-    ".zist-button:hover { background: #283e3a; border-color: #699887; }"
-    ".zist-button:active { background: #334f46; }"
-    ".zist-add { color: #a7e1c1; }"
-    ".zist-preview { color: #f2cd80; }"
-    ".zist-canvas-host { position: absolute; top: 43px; bottom: 31px; left: 0px; right: 0px; overflow: hidden; }"
+        " overflow: hidden; background: var(--zist-bg); }"
+    ".zist-toolbar { width: 100%; min-height: 44px; padding: 9px 12px; gap: 2px; flex-wrap: wrap;"
+        " align-items: center; flex-shrink: 0; background: var(--zist-bg); }"
+    ".zist-toolbar-spacer { flex-grow: 1; min-width: 8px; }"
+    ".zist-canvas-host { position: absolute; top: 44px; bottom: 28px; left: 0px; right: 0px; overflow: hidden; }"
     ".ca-ng-canvas.zist-canvas { flex-grow: 1; width: 100%; height: 100%; min-height: 0px;"
-        " background: #0b1215; overflow: hidden; }"
-    ".ca-ng-grid { background: #162428; }"
-    ".ca-ng-grid.major { background: #223237; }"
-    ".ca-ng-node { background: #152124; border-color: #405b5a; border-radius: 3px; }"
-    ".ca-ng-node.selected { border-color: #a2e4c1; }"
-    ".ca-ng-title { color: #e1f3eb; font-size: 13px; font-weight: bold; }"
-    ".ca-ng-pin-label { color: #adcec3; font-size: 12px; }"
-    ".ca-ng-separator { background: #304645; }"
-    ".ca-ng-link { background: #b2efcf; }"
-    ".ca-ng-wire.dimmed { opacity: 0.55; }"
-    ".zist-status { position: absolute; bottom: 0px; left: 0px; width: 100%; height: 31px; align-items: center; gap: 12px;"
-        " padding: 0px 12px; background: #141e21; border-top: 1px solid #344549; overflow: hidden; }"
-    ".zist-count { color: #b3d7c8; font-size: 11px; flex-shrink: 0; }"
-    ".zist-empty { color: #95b3ae; font-size: 13px; }";
+        " background: var(--zist-bg); overflow: hidden; }"
+    ".ca-ng-grid { background: #141b1d; }"
+    ".ca-ng-grid.major { background: #182124; }"
+    ".ca-ng-node { background: var(--zist-raised); border-color: var(--zist-edge); border-radius: 7px;"
+        " shadow-color: transparent; }"
+    ".ca-ng-node:hover { border-color: #33423f; }"
+    ".ca-ng-node.selected { border-color: var(--zist-accent); }"
+    ".ca-ng-title { color: var(--zist-text); font-size: 13px; font-weight: bold; }"
+    ".ca-ng-pin-label { color: var(--zist-dim); font-size: 12px; }"
+    ".ca-ng-separator { background: var(--zist-edge); }"
+    ".ca-ng-link { background: var(--zist-accent); }"
+    ".ca-ng-wire.dimmed { opacity: 0.5; }"
+    ".zist-status { position: absolute; bottom: 0px; left: 0px; width: 100%; height: 28px; align-items: center;"
+        " gap: 12px; padding: 0px 14px; background: var(--zist-bg); overflow: hidden; }"
+    ".zist-count { color: var(--zist-muted); font-size: 11px; flex-shrink: 0; }"
+    ".zist-hint { color: var(--zist-faint); font-size: 11px; flex-grow: 1; min-width: 0px; text-align: right; }"
+    ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
 static const double preview_step = 0.42;
@@ -79,7 +78,7 @@ struct Zist_Editor {
     Zist_Navigation *navigation;
     Zist_FileWorkspace *files;
     Ca_Div *workspace, *graph_page, *toolbar, *canvas, *footer;
-    Ca_Label *count;
+    Ca_Label *count, *hint;
     Ca_Button *remove_button, *preview_button, *fit_button;
     Ca_Progress *progress;
     bool closing;
@@ -100,9 +99,16 @@ static void update_controls(Zist_Editor *editor)
     snprintf(count, sizeof(count), "%zu %s  ·  %zu %s", nodes, nodes == 1 ? "node" : "nodes",
              links, links == 1 ? "link" : "links");
     ca_set_text(editor->count, count);
-    ca_set_disabled(editor->remove_button, ca_node_graph_selection_count(&editor->graph) == 0);
-    ca_set_disabled(editor->fit_button, nodes == 0);
-    ca_set_disabled(editor->preview_button, links == 0);
+    int selected = ca_node_graph_selection_count(&editor->graph);
+    const char *hint = "";
+    if (editor->preview_layers) hint = "Previewing how context flows through the links";
+    else if (selected) hint = selected == 1 ? "Delete removes the selected node" : "Delete removes the selected nodes";
+    else if (nodes > 1 && links == 0) hint = "Drag from an output pin to an input pin to connect nodes";
+    else if (nodes) hint = "F fits the graph to the view";
+    ca_set_text(editor->hint, hint);
+    zist_button_set_enabled(editor->remove_button, "zist-button icon", selected != 0);
+    zist_button_set_enabled(editor->fit_button, "zist-button icon", nodes != 0);
+    zist_button_set_enabled(editor->preview_button, "zist-button primary", links != 0);
 }
 
 /** Restore idle visuals and release a completed or cancelled preview. */
@@ -112,7 +118,8 @@ static void stop_preview(Zist_Editor *editor)
     free(editor->preview_layers);
     editor->preview_layers = NULL;
     ca_set_hidden(editor->progress, true);
-    ca_set_text(editor->preview_button, "Preview flow");
+    ca_set_text(editor->preview_button, preview_label);
+    update_controls(editor);
     ca_div_invalidate(editor->canvas);
 }
 
@@ -171,7 +178,7 @@ static void preview_clicked(Ca_Button *button, void *context)
     } else if (editor->workflow.links.count && prepare_preview(editor)) {
         ca_node_graph_clear_selection(&editor->graph);
         update_controls(editor);
-        ca_set_text(button, "Stop preview");
+        ca_set_text(button, stop_label);
         ca_progress_set(editor->progress, 0);
         ca_set_hidden(editor->progress, false);
         ca_div_invalidate(editor->canvas);
@@ -298,7 +305,8 @@ static void build_canvas(Ca_Div *host, void *context)
             .position = CA_POSITION_ABSOLUTE, .pos_x = 24, .pos_y = 24,
             .no_hover = true,
         });
-        ca_text(&(Ca_TextDesc){.text = "Add a node to start", .style = "zist-empty"});
+        ca_text(&(Ca_TextDesc){.text = "Add a node from the toolbar, or add an instruction or skill from the sidebar.",
+                               .wrap = true, .style = "zist-empty"});
         ca_div_end();
     }
     ca_node_graph_end(graph);
@@ -401,17 +409,28 @@ static void fit_clicked(Ca_Button *button, void *context)
     ca_node_graph_request_fit(&editor->graph);
 }
 
-/** Dispatch graph or file shortcuts to the active central tab. */
+/** Dispatch window, graph, or file shortcuts to their owners. */
 static void editor_key(const Ca_Event *event, void *context)
 {
     Zist_Editor *editor = context;
-    if (event->window != editor->window || zist_navigation_is_editing(editor->navigation)) return;
+    if (event->window != editor->window) return;
+#ifdef __APPLE__
+    const int primary = CA_MOD_SUPER;
+#else
+    const int primary = CA_MOD_CONTROL;
+#endif
+    if (event->key.action == CA_PRESS && event->key.mods == primary && event->key.key == CA_KEY_B) {
+        zist_navigation_toggle(editor->navigation);
+        return;
+    }
+    if (zist_navigation_is_editing(editor->navigation)) return;
     if (!zist_file_workspace_graph_active(editor->files)) {
         zist_file_workspace_key(editor->files, event);
-    } else if (event->key.action == CA_PRESS && ca_node_graph_hovered(&editor->graph) &&
-        (event->key.key == CA_KEY_DELETE || event->key.key == CA_KEY_BACKSPACE)) {
-        remove_selected(NULL, editor);
+        return;
     }
+    if (event->key.action != CA_PRESS || event->key.mods || !ca_node_graph_hovered(&editor->graph)) return;
+    if (event->key.key == CA_KEY_DELETE || event->key.key == CA_KEY_BACKSPACE) remove_selected(NULL, editor);
+    else if (event->key.key == CA_KEY_F && editor->workflow.nodes.count) fit_clicked(NULL, editor);
 }
 
 /** Open the selected Inspector file in the central workspace. */
@@ -427,7 +446,7 @@ static bool build_shell(Zist_Editor *editor)
     ca_ui_begin(editor->window, &(Ca_DivDesc){.style = "zist-root"});
     zist_navigation_mount_rail(editor->navigation);
     if (!ca_split_begin(&(Ca_SplitDesc){
-        .direction = CA_HORIZONTAL, .bar_size = 6,
+        .direction = CA_HORIZONTAL, .bar_size = 4,
         .fixed_pane = CA_SPLIT_FIXED_FIRST, .fixed_size = 260,
         .min_fixed_size = 190, .max_fixed_size = 430, .style = "zist-editor-split",
     })) {
@@ -441,34 +460,38 @@ static bool build_shell(Zist_Editor *editor)
     ca_div_end();
     editor->graph_page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-page"});
     editor->toolbar = ca_div_begin(&(Ca_DivDesc){.style = "zist-toolbar"});
-    const char *buttons[] = {"+ Markdown", "+ Agent", "+ Concat"};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
         editor->add_actions[i].editor = editor;
         editor->add_actions[i].type = &types[i];
-        ca_btn_begin(&(Ca_BtnDesc){
-            .text = buttons[i], .width = i == 0 ? 110 : 83, .height = 27,
-            .style = "zist-button zist-add", .on_click = add_node_clicked,
+        Ca_Button *add = ca_btn_begin(&(Ca_BtnDesc){
+            .text = type_labels[i], .style = "zist-button", .on_click = add_node_clicked,
             .click_data = &editor->add_actions[i],
         });
         ca_btn_end();
+        char tip[64];
+        snprintf(tip, sizeof(tip), "Add a %s node", types[i].name);
+        ca_tooltip_for_widget(add, &(Ca_TooltipDesc){.text = tip});
     }
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-separator"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-toolbar-spacer"});
     ca_div_end();
     editor->fit_button = ca_btn_begin(&(Ca_BtnDesc){
-        .text = "Fit", .width = 46, .height = 27, .style = "zist-button", .disabled = true,
+        .text = CA_ICON_NF_COD_SCREEN_FULL, .style = "zist-button icon disabled", .disabled = true,
         .on_click = fit_clicked, .click_data = editor,
     });
     ca_btn_end();
+    ca_tooltip_for_widget(editor->fit_button, &(Ca_TooltipDesc){.text = "Fit to view (F)"});
     editor->remove_button = ca_btn_begin(&(Ca_BtnDesc){
-        .text = "Delete", .width = 66, .height = 27, .style = "zist-button", .disabled = true,
+        .text = CA_ICON_NF_COD_TRASH, .style = "zist-button icon disabled", .disabled = true,
         .on_click = remove_selected, .click_data = editor,
     });
     ca_btn_end();
+    ca_tooltip_for_widget(editor->remove_button, &(Ca_TooltipDesc){.text = "Delete selection"});
     editor->preview_button = ca_btn_begin(&(Ca_BtnDesc){
-        .text = "Preview flow", .width = 105, .height = 27, .style = "zist-button zist-preview",
+        .text = preview_label, .style = "zist-button primary disabled",
         .disabled = true, .on_click = preview_clicked, .click_data = editor,
     });
     ca_btn_end();
+    ca_tooltip_for_widget(editor->preview_button, &(Ca_TooltipDesc){.text = "Animate how context flows through the links"});
     ca_div_end();
 
     editor->canvas = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-canvas-host"});
@@ -476,7 +499,8 @@ static bool build_shell(Zist_Editor *editor)
 
     editor->footer = ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
     editor->count = ca_text(&(Ca_TextDesc){.text = "0 nodes  ·  0 links", .style = "zist-count"});
-    editor->progress = ca_progress(&(Ca_ProgressDesc){.width = 92, .height = 5, .bar_color = 0xA2E4C1FF, .hidden = true});
+    editor->progress = ca_progress(&(Ca_ProgressDesc){.width = 92, .height = 3, .bar_color = 0x8FD8B5FF, .hidden = true});
+    editor->hint = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-hint"});
     ca_div_end();
     ca_div_end();
     editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->graph_page, tabs);
@@ -522,10 +546,20 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         zist_editor_destroy(editor);
         return NULL;
     }
-    size_t style_size = sizeof(editor_css) + strlen(zist_file_workspace_css) + strlen(zist_markdown_css);
+    const char *const sheets[] = {
+        zist_theme_css, editor_css, zist_navigation_css, zist_file_workspace_css, zist_markdown_css,
+    };
+    size_t style_size = 1;
+    for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) style_size += strlen(sheets[i]);
     char *style = malloc(style_size);
     if (style) {
-        snprintf(style, style_size, "%s%s%s", editor_css, zist_file_workspace_css, zist_markdown_css);
+        char *end = style;
+        for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) {
+            size_t length = strlen(sheets[i]);
+            memcpy(end, sheets[i], length);
+            end += length;
+        }
+        *end = '\0';
         editor->style = ca_css_parse(style);
         free(style);
     }
