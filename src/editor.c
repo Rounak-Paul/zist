@@ -599,11 +599,6 @@ static void editor_key(const Ca_Event *event, void *context)
             zist_file_workspace_show_page(editor->files, key == CA_KEY_1 ? PAGE_CHAT : PAGE_GRAPH);
             return;
         }
-        if (key == CA_KEY_ENTER && page == PAGE_CHAT) {
-            zist_chat_request_send(editor->chat);
-            ca_instance_request_frame_after(editor->instance, 0);
-            return;
-        }
     }
     if (zist_navigation_is_editing(editor->navigation)) return;
     if (page < 0) {

@@ -42,9 +42,6 @@ bool zist_chat_close_viewer(Zist_Chat *chat);
 /** Send the composer's text and attachments through the workflow. */
 void zist_chat_send(Zist_Chat *chat);
 
-/** Send on the next tick, after the focused input has processed the same key press. */
-void zist_chat_request_send(Zist_Chat *chat);
-
 /** Stop the running message. */
 void zist_chat_stop(Zist_Chat *chat);
 

@@ -159,7 +159,7 @@ struct Zist_Chat {
     Zist_ImageCache *images;
     Ca_FileBrowser *browser;
     const char *status;
-    bool follow, send_requested;
+    bool follow;
     float followed_y;
 };
 
@@ -458,7 +458,8 @@ static void draw_empty_state(Zist_Chat *chat)
                            .style = "zist-chat-pipeline-agents"});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-hints"});
-    draw_hint(CHAT_KEY("↩"), "Send");
+    draw_hint("↩", "Send");
+    draw_hint("⇧↩", "New line");
     draw_hint(CHAT_KEY("K"), "Switch flow");
     draw_hint(CHAT_KEY("2"), "Edit graph");
     ca_div_end();
@@ -771,6 +772,13 @@ static void reset_clicked(Ca_Button *button, void *context)
     if (zist_runner_reset(chat->runner)) zist_chat_clear(chat);
 }
 
+/** Send when Enter is pressed in the composer; Shift+Enter inserts a newline instead. */
+static void input_submitted(Ca_TextInput *input, void *context)
+{
+    (void)input;
+    zist_chat_send(context);
+}
+
 /** Clear a stale error once the user edits the message. */
 static void input_changed(Ca_TextInput *input, void *context)
 {
@@ -836,12 +844,8 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     chat->tray = ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-tray", .hidden = true});
     ca_div_end();
     chat->input = ca_input(&(Ca_InputDesc){.multiline = true, .style = "zist-chat-input",
-#ifdef __APPLE__
-        .placeholder = "Message the workflow…  ⌘↩ to send",
-#else
-        .placeholder = "Message the workflow…  Ctrl+Enter to send",
-#endif
-        .on_change = input_changed, .change_data = chat});
+        .placeholder = "Message the workflow…  Shift+Enter for a new line",
+        .on_change = input_changed, .change_data = chat, .on_submit = input_submitted, .submit_data = chat});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-bar"});
     chat->flow_chip = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_LAYERS, .style = "zist-chat-chip",
                                                  .on_click = flow_chip_clicked, .click_data = chat});
@@ -953,11 +957,6 @@ bool zist_chat_close_viewer(Zist_Chat *chat)
     return true;
 }
 
-void zist_chat_request_send(Zist_Chat *chat)
-{
-    chat->send_requested = true;
-}
-
 void zist_chat_stop(Zist_Chat *chat)
 {
     zist_runner_stop(chat->runner);
@@ -998,10 +997,6 @@ void zist_chat_workflow_changed(Zist_Chat *chat)
 
 bool zist_chat_tick(Zist_Chat *chat)
 {
-    if (chat->send_requested) {
-        chat->send_requested = false;
-        zist_chat_send(chat);
-    }
     if (chat->viewing.path) {
         float width = ca_div_get_layout_width(chat->page), height = ca_div_get_layout_height(chat->page);
         if (width != chat->viewer_width || height != chat->viewer_height) {

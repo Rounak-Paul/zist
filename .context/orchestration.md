@@ -18,7 +18,7 @@
 - Approvals: Claude shows `input.command`, then `file_path`, then the description. Codex shows "command" or "file changes". Codex `userMessage` items are not reported as activity, and other item kinds get labels such as Running or Editing. Consecutive Codex agent messages within one turn are separated by a blank line.
 - `src/chat.c` is the Chat page and observes the runner:
   - Turns hold agent blocks, each with its own builder so streaming rebuilds one block. A block shows a status dot, title, provider, usage, Markdown reply, activity line, inline Allow/Deny approvals, and errors. Notices appear too.
-  - The composer has a multiline input. Cmd/Ctrl+Enter sends, deferred to the tick so the newline the input inserts is trimmed. Send becomes Stop while running. The + button starts a new chat and resets sessions. A flow summary shows the agents ordered by x position, or errors.
+  - The composer has a multiline input with `on_submit` (a Causality input option): Enter sends and Shift+Enter inserts a newline. Cmd/Ctrl+Enter also sends. Send becomes Stop while running. The + button starts a new chat and resets sessions. A flow summary shows the agents ordered by x position, or errors.
   - The transcript follows new output until the user scrolls up. It is not persisted.
 - Live-verified on macOS:
   - Claude haiku → Codex chained across two turns, with session continuity, injected instructions, and usage.
