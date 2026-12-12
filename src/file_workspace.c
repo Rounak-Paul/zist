@@ -12,31 +12,23 @@
 #include <string.h>
 
 const char zist_file_workspace_css[] =
-    ".zist-ws-tabs { width: 100%; height: 36px; flex-shrink: 0; gap: 2px;"
-        " align-items: end; padding: 0px 6px; overflow-x: auto; overflow-y: hidden;"
-        " background: var(--zist-surface); }"
-    ".zist-ws-tab { height: 32px; padding: 0px 4px; gap: 2px; align-items: center; flex-shrink: 0;"
-        " border-top-left-radius: 7px; border-top-right-radius: 7px; background: transparent;"
-        " transition: background-color 120ms ease; }"
+    ".zist-ws-tabs { width: 100%; height: 32px; flex-shrink: 0; gap: 0px; align-items: end; padding: 0px; overflow-x: auto; overflow-y: hidden; background: var(--zist-surface); }"
+    ".zist-ws-tab { height: 32px; padding: 0px 6px 0px 4px; gap: 2px; align-items: center; flex-shrink: 0; border-width: 0px; border-bottom-width: 2px; border-bottom-color: transparent; border-right-width: 1px; border-right-color: var(--zist-line); background: transparent; transition: background-color 120ms ease; }"
     ".zist-ws-tab:hover { background: var(--zist-hover); }"
-    ".zist-ws-tab.active { background: var(--zist-bg); }"
-    ".zist-ws-tab-btn { max-width: 180px; height: 26px; padding: 0px 8px; border-width: 0px; border-radius: 5px;"
-        " background: transparent; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-ws-tab.active { background: var(--zist-bg); border-bottom-color: var(--zist-accent); }"
+    ".zist-ws-tab-btn { max-width: 180px; height: 24px; padding: 0px 6px; border-width: 0px; border-radius: 3px; background: transparent; color: var(--zist-muted); font-size: 12px; }"
     ".zist-ws-tab.active .zist-ws-tab-btn { color: var(--zist-text); }"
-    ".zist-ws-tab-close { width: 20px; height: 20px; padding: 0px; justify-content: center; border-width: 0px;"
-        " border-radius: 4px; background: transparent; color: var(--zist-faint); font-size: 12px; }"
+    ".zist-ws-tab-close { width: 18px; height: 18px; padding: 0px; justify-content: center; border-width: 0px; border-radius: 2px; background: transparent; color: var(--zist-faint); font-size: 11px; }"
     ".zist-ws-tab-close:hover { background: var(--zist-selected); color: var(--zist-text); }"
     ".zist-ws-dirty { color: var(--zist-warn); font-size: 10px; }"
     ".zist-ws-file { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow: hidden;"
         " background: var(--zist-bg); }"
-    ".zist-ws-tools { width: 100%; height: 38px; flex-shrink: 0; padding: 0px 10px 0px 16px; gap: 6px;"
-        " align-items: center; background: var(--zist-bg); }"
+    ".zist-ws-tools { width: 100%; height: 32px; flex-shrink: 0; padding: 0px 8px 0px 14px; gap: 4px; align-items: center; background: var(--zist-bg); border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
     ".zist-ws-path { flex-grow: 1; min-width: 0px; font-size: 11px; color: var(--zist-muted); }"
-    ".zist-ws-alert { margin: 0px 12px 8px 12px; padding: 6px 6px 6px 12px; gap: 6px; align-items: center;"
-        " flex-wrap: wrap; border-radius: 6px; background: var(--zist-warn-soft); }"
+    ".zist-ws-alert { margin: 6px 10px 6px 10px; padding: 4px 4px 4px 10px; gap: 6px; align-items: center; flex-wrap: wrap; border-radius: 0px; border-left-width: 2px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
     ".zist-ws-alert-text { flex-grow: 1; min-width: 0px; color: var(--zist-warn); font-size: 12px; }"
     ".zist-ws-header { width: 100%; flex-shrink: 0; }"
-    ".zist-ws-body { position: absolute; top: 38px; bottom: 0px; left: 0px; right: 0px; overflow: hidden; }"
+    ".zist-ws-body { position: absolute; top: 32px; bottom: 0px; left: 0px; right: 0px; overflow: hidden; }"
     ".zist-ws-input { width: 100%; height: 100%; min-width: 0px; min-height: 0px; padding: 12px 18px;"
         " border-width: 0px; border-radius: 0px; background: var(--zist-bg); color: var(--zist-text);"
         " font-size: 14px; }"
@@ -451,6 +443,17 @@ static void remove_tab(FileTab *tab)
     tab->retired_next = workspace->retired;
     workspace->retired = tab;
     ca_div_invalidate(workspace->tabs);
+}
+
+void zist_file_workspace_forget(Zist_FileWorkspace *workspace, const char *root, const char *path)
+{
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        if (!strcmp(tabs[i]->root, root) && !strcmp(tabs[i]->path, path)) {
+            remove_tab(tabs[i]);
+            return;
+        }
+    }
 }
 
 /** Close a synchronized tab or keep it open for a discard decision. */

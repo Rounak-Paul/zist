@@ -73,6 +73,9 @@ bool zist_project_list_documents(const Zist_Project *library, Zist_DocumentKind 
 /** Release the strings owned by a document list and empty it. */
 void zist_project_clear_documents(Ca_DynArray *documents);
 
+/** Report whether path is an existing regular Markdown file directly inside the kind's library folder. */
+bool zist_project_is_document(const Zist_Project *project, Zist_DocumentKind kind, const char *path);
+
 /** Load a complete editable document from its library folder, or return NULL and a reason. */
 char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind kind,
                                  const char *path, const char **note);

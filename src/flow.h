@@ -78,6 +78,13 @@ char *zist_flows_duplicate(Zist_FlowStore *store, const char *name, const char *
 /** Move a flow to ~/.zist/trash. Another flow becomes active if it was active. */
 bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **error);
 
+/**
+ * Move one instruction or skill of a flow to ~/.zist/trash as "<flow> - <name> <time>.md".
+ * @param path Library-relative document path, such as "skills/review.md".
+ */
+bool zist_flows_trash_document(Zist_FlowStore *store, const char *flow, Zist_DocumentKind kind, const char *path,
+                               const char **error);
+
 /** Read a flow's .zf document, or NULL when it is missing or unreadable. */
 char *zist_flows_read(const Zist_FlowStore *store, const char *name);
 

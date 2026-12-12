@@ -10,6 +10,8 @@ typedef struct Zist_Navigation Zist_Navigation;
 typedef struct {
     /** Add a Document or Skill node for a path relative to the active flow's folder. */
     bool (*add_document)(const char *title, const char *path, bool skill, void *context);
+    /** Forget a document the Library moved to the trash; root is the active flow's folder. */
+    void (*document_removed)(const char *root, const char *path, void *context);
     /** Open a file in the central workspace; root is the project or a flow folder. */
     void (*open_file)(const char *root, const char *path, void *context);
     /** Follow a new project root. */

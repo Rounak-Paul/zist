@@ -10,30 +10,30 @@
 
 const char zist_markdown_css[] =
     ".zist-md-flow { width: 100%; flex-wrap: wrap; align-items: center; }"
-    ".zist-md-text { max-width: 100%; color: var(--zist-text); font-size: 15px; }"
+    ".zist-md-text { min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 14px; }"
     ".zist-md-text.bold { font-weight: bold; }"
     ".zist-md-text.italic { font-style: italic; }"
     ".zist-md-text.strike { text-decoration: line-through; }"
     ".zist-md-text.code { color: #efd49c; background: var(--zist-raised); }"
     ".zist-md-text.link { color: var(--zist-accent); }"
-    ".zist-md-text.title1 { font-size: 30px; }"
-    ".zist-md-text.title2 { font-size: 24px; }"
-    ".zist-md-text.title3 { font-size: 19px; }"
-    ".zist-md-text.title4 { font-size: 16px; }"
+    ".zist-md-text.title1 { font-size: 22px; }"
+    ".zist-md-text.title2 { font-size: 18px; }"
+    ".zist-md-text.title3 { font-size: 16px; }"
+    ".zist-md-text.title4 { font-size: 14px; }"
     ".zist-md-text.column-title { color: var(--zist-text); }"
-    ".zist-md-stack { width: 100%; gap: 7px; }"
+    ".zist-md-stack { width: 100%; gap: 12px; }"
     ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; border-radius: 6px; background: var(--zist-surface); }"
-    ".zist-md-list { width: 100%; padding-left: 14px; gap: 3px; }"
-    ".zist-md-item { width: 100%; gap: 6px; }"
-    ".zist-md-code { width: 100%; padding: 12px; border-radius: 7px; background: var(--zist-surface); }"
-    ".zist-md-code-text { width: 100%; font-size: 13px; color: #d8dfb9; }"
+    ".zist-md-list { width: 100%; padding-left: 4px; gap: 6px; }"
+    ".zist-md-item { width: 100%; gap: 10px; }"
+    ".zist-md-code { width: 100%; padding: 10px 12px; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
+    ".zist-md-code-text { width: 100%; font-size: 12px; color: #d8dfb9; }"
     ".zist-md-rule { width: 100%; height: 1px; background: var(--zist-edge); }"
     ".zist-md-table { width: 100%; border-radius: 6px; background: var(--zist-surface); }"
     ".zist-md-row { width: 100%; border-bottom: 1px solid #1f292c; }"
     ".zist-md-cell { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-wrap: wrap;"
         " padding: 6px 9px; }"
-    ".zist-md-link { max-width: 100%; color: var(--zist-accent); background: transparent; padding: 0px;"
-        " border-width: 0px; border-radius: 0px; font-size: 15px; }"
+    ".zist-md-link { min-width: 0px; flex-shrink: 1; color: var(--zist-accent); background: transparent; padding: 0px;"
+        " border-width: 0px; border-radius: 0px; font-size: 14px; }"
     ".zist-md-link:hover { color: #c9f2dd; background: var(--zist-accent-soft); }";
 
 struct Zist_MarkdownLink {
@@ -46,7 +46,7 @@ struct Zist_MarkdownLink {
 typedef struct {
     MD_BLOCKTYPE type;
     unsigned ordinal;
-    bool has_box;
+    bool has_box, word_flow;
 } MarkdownBlock;
 
 enum { MARKDOWN_DEPTH = 128 };
@@ -167,29 +167,53 @@ void zist_markdown_clear(Zist_Markdown *view)
     }
 }
 
-/** Emit the accumulated text with its current inline and block styles. */
-static void flush_text(MarkdownDraw *draw)
+/** Emit one label of text, as a link button while inside a link span. */
+static void emit_text(MarkdownDraw *draw, const char *text, const char *style)
 {
-    if (!draw->length) return;
-    draw->text[draw->length] = '\0';
     if (draw->link) {
         Ca_Button *button = ca_btn_begin(&(Ca_BtnDesc){.style = "zist-md-link",
             .on_click = open_link, .click_data = draw->link});
         Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-md-text link"});
-        if (label) ca_set_text(label, draw->text);
+        if (label) ca_set_text(label, text);
         ca_btn_end();
         if (button) ca_tooltip_for_widget(button, &(Ca_TooltipDesc){.text = draw->link->target});
     } else {
-        static const char *const headings[] = {"", " title1", " title2", " title3", " title4"};
-        char style[88];
-        snprintf(style, sizeof(style), "zist-md-text%s%s%s%s%s%s",
-            draw->bold || draw->heading ? " bold" : "", draw->italic ? " italic" : "",
-            draw->strike ? " strike" : "", draw->inline_code ? " code" : "",
-            headings[draw->heading > 4 ? 4 : draw->heading],
-            draw->column_title ? " column-title" : "");
-        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true,
-            .style = draw->in_code ? "zist-md-code-text" : style});
-        if (label) ca_set_text(label, draw->text);
+        Ca_Label *label = ca_text(&(Ca_TextDesc){.wrap = true, .style = style});
+        if (label) ca_set_text(label, text);
+    }
+}
+
+/**
+ * Emit the accumulated text with its current inline and block styles. In a flex text flow each word becomes
+ * its own label, keeping its trailing spaces, so the wrapping row lays text and links out like inline text.
+ */
+static void flush_text(MarkdownDraw *draw)
+{
+    if (!draw->length) return;
+    draw->text[draw->length] = '\0';
+    static const char *const headings[] = {"", " title1", " title2", " title3", " title4"};
+    char style[88];
+    snprintf(style, sizeof(style), "zist-md-text%s%s%s%s%s%s",
+        draw->bold || draw->heading ? " bold" : "", draw->italic ? " italic" : "",
+        draw->strike ? " strike" : "", draw->inline_code ? " code" : "",
+        headings[draw->heading > 4 ? 4 : draw->heading],
+        draw->column_title ? " column-title" : "");
+    const char *text_style = draw->in_code ? "zist-md-code-text" : style;
+    bool split = !draw->in_code && draw->depth && draw->blocks[draw->depth - 1].word_flow;
+    if (!split) {
+        emit_text(draw, draw->text, text_style);
+    } else {
+        char *word = draw->text;
+        while (*word) {
+            char *end = word;
+            while (*end && *end != ' ') ++end;
+            while (*end == ' ') ++end;
+            char next = *end;
+            *end = '\0';
+            emit_text(draw, word, text_style);
+            *end = next;
+            word = end;
+        }
     }
     draw->length = 0;
 }
@@ -278,6 +302,8 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
         if (type == MD_BLOCK_P || type == MD_BLOCK_H) inline_text = plain_block(draw);
         if (!ca_div_begin(&(Ca_DivDesc){.direction = direction, .style = style, .inline_flow = inline_text})) return 1;
         block->has_box = true;
+        block->word_flow = (type == MD_BLOCK_P || type == MD_BLOCK_H || type == MD_BLOCK_TH ||
+                            type == MD_BLOCK_TD) && !inline_text;
     }
     if (type == MD_BLOCK_LI) {
         const MD_BLOCK_LI_DETAIL *item = detail;
@@ -286,13 +312,14 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
         else if (parent && parent->type == MD_BLOCK_OL)
             snprintf(marker, sizeof(marker), "%u.", parent->ordinal++);
         ca_text(&(Ca_TextDesc){.text = marker, .style = "zist-md-text"});
-        if (!ca_div_begin(&(Ca_DivDesc){.style = "zist-md-flow", .inline_flow = plain_block(draw),
-            .inline_style = "width: auto; min-width: 0px; flex-grow: 1;"})) return 1;
+        bool inline_text = plain_block(draw);
+        if (!ca_div_begin(&(Ca_DivDesc){.style = "zist-md-flow", .inline_flow = inline_text,
+            .inline_style = "width: auto; min-width: 0px; flex-grow: 1; flex-shrink: 1;"})) return 1;
         if (draw->depth == MARKDOWN_DEPTH) {
             ca_div_end();
             return 1;
         }
-        draw->blocks[draw->depth++] = (MarkdownBlock){.has_box = true};
+        draw->blocks[draw->depth++] = (MarkdownBlock){.has_box = true, .word_flow = !inline_text};
     }
     return 0;
 }

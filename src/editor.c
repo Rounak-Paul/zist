@@ -6,6 +6,7 @@
 #include "chat.h"
 #include "file_workspace.h"
 #include "flow.h"
+#include "graph_inspector.h"
 #include "markdown.h"
 #include "navigation.h"
 #include "project.h"
@@ -29,45 +30,39 @@ static const char editor_css[] =
         " background: var(--zist-bg); }"
     ".zist-graph-page { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
         " overflow: hidden; background: var(--zist-bg); }"
-    ".zist-graph-header { width: 100%; flex-shrink: 0; background: var(--zist-bg); }"
-    ".zist-toolbar { width: 100%; min-height: 44px; padding: 9px 12px; gap: 2px; flex-wrap: wrap;"
-        " align-items: center; flex-shrink: 0; }"
+    ".zist-graph-header { width: 100%; flex-shrink: 0; background: var(--zist-bg); border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
+    ".zist-toolbar { width: 100%; min-height: 34px; padding: 5px 8px; gap: 2px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }"
     ".zist-toolbar-spacer { flex-grow: 1; min-width: 8px; }"
-    ".zist-props { width: 100%; padding: 0px 12px 10px 12px; gap: 8px; flex-wrap: wrap; align-items: center; }"
-    ".zist-props-label { color: var(--zist-muted); font-size: 11px; }"
-    ".zist-props-input { width: 150px; height: 28px; padding: 4px 8px; font-size: 12px; }"
-    ".zist-seg { padding: 2px; gap: 2px; border-radius: 7px; background: var(--zist-surface); align-items: center; }"
-    ".zist-seg-btn { height: 24px; padding: 0px 10px; border-width: 0px; border-radius: 5px; background: transparent;"
-        " color: var(--zist-muted); font-size: 12px; transition: background-color 120ms ease, color 120ms ease; }"
-    ".zist-seg-btn:hover { color: var(--zist-text); }"
-    ".zist-seg-btn.active { background: var(--zist-selected); color: var(--zist-text); }"
+    ".zist-button.icon.on { color: var(--zist-accent); }"
     ".zist-canvas-host { position: absolute; top: 44px; bottom: 28px; left: 0px; right: 0px; overflow: hidden; }"
     ".ca-ng-canvas.zist-canvas { flex-grow: 1; width: 100%; height: 100%; min-height: 0px;"
         " background: var(--zist-bg); overflow: hidden; }"
-    ".ca-ng-grid { background: #141b1d; }"
-    ".ca-ng-grid.major { background: #182124; }"
-    ".ca-ng-node { background: var(--zist-raised); border-color: var(--zist-edge); border-radius: 7px;"
-        " shadow-color: transparent; }"
+    ".ca-ng-grid { background: #11181a; }"
+    ".ca-ng-grid.major { background: #152022; }"
+    ".ca-ng-node { background: var(--zist-raised); border-color: var(--zist-edge); border-radius: 4px; shadow-color: transparent; }"
     ".ca-ng-node:hover { border-color: #33423f; }"
     ".ca-ng-node.selected { border-color: var(--zist-accent); }"
-    ".ca-ng-title { color: var(--zist-text); font-size: 13px; font-weight: bold; }"
-    ".ca-ng-badge { color: var(--zist-muted); font-size: 10px; }"
+    ".ca-ng-title { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
+        " color: var(--zist-text); font-size: 13px; font-weight: bold; }"
+    ".ca-ng-badge { flex-shrink: 0; padding-left: 8px; color: var(--zist-muted); font-size: 10px; }"
     ".ca-ng-pin-label { color: var(--zist-dim); font-size: 12px; }"
     ".ca-ng-separator { background: var(--zist-edge); }"
     ".ca-ng-link { background: var(--zist-accent); }"
     ".ca-ng-wire.dimmed { opacity: 0.5; }"
-    ".zist-status { position: absolute; bottom: 0px; left: 0px; width: 100%; height: 28px; align-items: center;"
-        " gap: 12px; padding: 0px 14px; background: var(--zist-bg); overflow: hidden; }"
-    ".zist-count { color: var(--zist-muted); font-size: 11px; flex-shrink: 0; }"
-    ".zist-hint { color: var(--zist-faint); font-size: 11px; flex-grow: 1; min-width: 0px; text-align: right; }"
+    ".zist-status { position: absolute; bottom: 0px; left: 0px; width: 100%; height: 24px; align-items: center; gap: 12px; padding: 0px 12px; background: var(--zist-surface); border-top-width: 1px; border-top-color: var(--zist-line); overflow: hidden; }"
+    ".zist-count { color: var(--zist-muted); font-size: 10px; flex-shrink: 0; letter-spacing: 1px; }"
+    ".zist-hint { color: var(--zist-faint); font-size: 10px; flex-grow: 1; min-width: 0px; text-align: right; }"
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
 enum { PAGE_CHAT, PAGE_GRAPH };
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 19 };
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 20 };
+enum { INSPECTOR_WIDTH = 272, CANVAS_MIN_WIDTH = 220 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
-typedef enum { COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_NAVIGATION } EditorCommand;
+typedef enum {
+    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_NAVIGATION
+} EditorCommand;
 
 #ifdef __APPLE__
 #define SHORTCUT(label, key) label "    ⌘" key
@@ -85,16 +80,7 @@ static const char *const toolbar_tips[] = {
     "Add an agent that answers its Prompt using Claude or Codex",
     "Join two texts, such as the user's message and a plan",
 };
-static const Zist_AgentAccess access_choices[] = {ZIST_ACCESS_READ, ZIST_ACCESS_ASK, ZIST_ACCESS_EDIT};
-static const char *const access_labels[] = {"Read", "Ask", "Edit"};
-static const char *const access_tips[] = {
-    "Reads files; edits and commands are denied",
-    "Asks in the chat before editing files or running commands",
-    "Edits files freely; asks before running commands",
-};
-
 #define TOOLBAR_COUNT (sizeof(toolbar_kinds) / sizeof(toolbar_kinds[0]))
-#define ACCESS_COUNT (sizeof(access_choices) / sizeof(access_choices[0]))
 
 struct Zist_Editor {
     Ca_Instance *instance;
@@ -108,29 +94,21 @@ struct Zist_Editor {
     Zist_Chat *chat;
     char *root, *flow, *flow_directory;
     Zist_FlowStore *flows;
-    Ca_Div *workspace, *graph_page, *header, *props, *canvas, *footer;
+    Ca_Div *workspace, *graph_page, *header, *canvas, *footer;
+    Zist_GraphInspector *inspector;
     Ca_Label *count, *hint;
-    Ca_Button *add_buttons[TOOLBAR_COUNT], *remove_button, *fit_button;
+    Ca_Button *add_buttons[TOOLBAR_COUNT], *remove_button, *fit_button, *inspector_button;
     const char *save_error;
-    char selected[ZIST_NODE_KEY_SIZE];
     uint64_t save_due;
     float canvas_rect[4];
-    bool closing, dirty, load_failed;
+    bool closing, dirty, load_failed, inspector_hidden;
     struct ToolbarAction { Zist_Editor *editor; Zist_NodeKind kind; } add_actions[TOOLBAR_COUNT];
     struct MenuAction {
         Zist_Editor *editor;
         EditorCommand command;
         Zist_NavigationCommand navigation;
     } menu_actions[MENU_ITEM_COUNT];
-    struct ChoiceAction { Zist_Editor *editor; int value; } provider_actions[ZIST_PROVIDER_COUNT],
-        access_actions[ACCESS_COUNT];
 };
-
-/** Return the single selected node, or NULL. */
-static Zist_WorkflowNode *selected_node(Zist_Editor *editor)
-{
-    return editor->selected[0] ? zist_workflow_find(&editor->workflow, editor->selected) : NULL;
-}
 
 /** Update the graph toolbar and footer from the current model, selection, and run. */
 static void update_controls(Zist_Editor *editor)
@@ -153,6 +131,7 @@ static void update_controls(Zist_Editor *editor)
     zist_button_set_enabled(editor->remove_button, "zist-button icon", selected != 0);
     zist_button_set_enabled(editor->fit_button, "zist-button icon", nodes != 0);
     zist_button_set_enabled(editor->add_buttons[0], "zist-button", !zist_workflow_chat(&editor->workflow));
+    ca_set_style(editor->inspector_button, editor->inspector_hidden ? "zist-button icon" : "zist-button icon on");
 }
 
 /** Title the window with the open project and the active flow. */
@@ -169,6 +148,7 @@ static void refresh_views(Zist_Editor *editor)
 {
     update_controls(editor);
     zist_chat_workflow_changed(editor->chat);
+    if (editor->inspector) zist_graph_inspector_refresh(editor->inspector);
     ca_div_invalidate(editor->canvas);
 }
 
@@ -224,7 +204,6 @@ static void load_flow(Zist_Editor *editor)
     for (size_t i = 0; i < editor->workflow.nodes.count; ++i) {
         ca_node_graph_add_state(&editor->graph, nodes[i].key, nodes[i].x, nodes[i].y);
     }
-    editor->selected[0] = '\0';
     editor->dirty = false;
     editor->save_due = 0;
     zist_runner_set_flow(editor->runner, directory);
@@ -232,7 +211,10 @@ static void load_flow(Zist_Editor *editor)
         zist_chat_set_flow(editor->chat, editor->flow);
         zist_chat_clear(editor->chat);
     }
-    if (editor->props) ca_div_invalidate(editor->props);
+    if (editor->inspector) {
+        zist_graph_inspector_set_flow(editor->inspector, editor->flow);
+        zist_graph_inspector_select(editor->inspector, NULL, 0);
+    }
     update_title(editor);
     if (editor->canvas) {
         refresh_views(editor);
@@ -308,23 +290,35 @@ static void nodes_moved(Ca_NodeGraph *graph, void *context)
     ca_instance_request_frame_after(editor->instance, 0.5);
 }
 
-/** Track a single selected node for the properties row. */
+/** Show the graph's selection in the inspector and update the toolbar. */
 static void selection_changed(Ca_NodeGraph *graph, int selected, void *context)
 {
     (void)selected;
     Zist_Editor *editor = context;
-    const char *key = "";
-    if (ca_node_graph_selection_count(graph) == 1) {
-        for (int i = 0; i < graph->node_count; ++i) {
-            Ca_NgNodeState *state = ca_node_graph_state(graph, i);
-            if (state && state->valid && ca_node_graph_is_selected(graph, i)) key = state->key;
-        }
+    int count = ca_node_graph_selection_count(graph);
+    const char **keys = count > 0 ? malloc((size_t)count * sizeof(*keys)) : NULL;
+    size_t found = 0;
+    for (int i = 0; keys && i < graph->node_count && found < (size_t)count; ++i) {
+        Ca_NgNodeState *state = ca_node_graph_state(graph, i);
+        if (state && state->valid && ca_node_graph_is_selected(graph, i)) keys[found++] = state->key;
     }
-    if (strcmp(key, editor->selected)) {
-        snprintf(editor->selected, sizeof(editor->selected), "%s", key);
-        ca_div_invalidate(editor->props);
-    }
+    zist_graph_inspector_select(editor->inspector, keys, found);
+    free(keys);
     update_controls(editor);
+}
+
+/** Make the node with key the graph's only selection. */
+static void select_node(Zist_Editor *editor, const char *key)
+{
+    for (int i = 0; i < editor->graph.node_count; ++i) {
+        Ca_NgNodeState *state = ca_node_graph_state(&editor->graph, i);
+        if (!state || !state->valid || strcmp(state->key, key)) continue;
+        ca_node_graph_clear_selection(&editor->graph);
+        ca_node_graph_select(&editor->graph, i, false);
+        selection_changed(&editor->graph, 1, editor);
+        ca_div_invalidate(editor->canvas);
+        return;
+    }
 }
 
 /** Ask the workflow model whether a proposed pin pair is legal. */
@@ -473,9 +467,9 @@ static bool add_node(Zist_Editor *editor, Zist_NodeKind kind, const char *title,
         zist_workflow_remove(&editor->workflow, node->key);
         return false;
     }
+    ca_node_graph_clear_selection(&editor->graph);
     ca_node_graph_select(&editor->graph, editor->graph.node_count - 1, false);
-    snprintf(editor->selected, sizeof(editor->selected), "%s", node->key);
-    ca_div_invalidate(editor->props);
+    selection_changed(&editor->graph, 1, editor);
     workflow_changed(editor);
     return true;
 }
@@ -530,8 +524,7 @@ static void remove_selected(Ca_Button *button, void *context)
         }
     }
     ca_node_graph_clear_selection(&editor->graph);
-    editor->selected[0] = '\0';
-    ca_div_invalidate(editor->props);
+    zist_graph_inspector_select(editor->inspector, NULL, 0);
     workflow_changed(editor);
 }
 
@@ -543,107 +536,40 @@ static void fit_clicked(Ca_Button *button, void *context)
     ca_node_graph_request_fit(&editor->graph);
 }
 
-/** Rename the selected node as its title is typed. */
-static void title_changed(Ca_TextInput *input, void *context)
-{
-    Zist_Editor *editor = context;
-    Zist_WorkflowNode *node = selected_node(editor);
-    if (node && zist_workflow_set_title(node, ca_input_text(input))) workflow_changed(editor);
-}
+/** Fit the canvas and the inspector between the graph header and footer while the Graph page is shown. */
+static void resize_canvas(void *context);
 
-/** Store the selected agent's model as it is typed; empty uses the CLI's default. */
-static void model_changed(Ca_TextInput *input, void *context)
-{
-    Zist_Editor *editor = context;
-    Zist_WorkflowNode *node = selected_node(editor);
-    if (!node || node->type->kind != ZIST_NODE_AGENT) return;
-    const char *text = ca_input_text(input);
-    size_t start = strspn(text, " \t");
-    snprintf(node->agent.model, sizeof(node->agent.model), "%s", text + start);
-    size_t length = strlen(node->agent.model);
-    while (length && strchr(" \t", node->agent.model[length - 1])) node->agent.model[--length] = '\0';
-    workflow_changed(editor);
-}
-
-/** Switch the selected agent's provider. */
-static void provider_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    const struct ChoiceAction *action = context;
-    Zist_WorkflowNode *node = selected_node(action->editor);
-    if (!node || node->type->kind != ZIST_NODE_AGENT || node->agent.provider == (Zist_AgentProvider)action->value) return;
-    node->agent.provider = (Zist_AgentProvider)action->value;
-    node->agent.model[0] = '\0';
-    ca_div_invalidate(action->editor->props);
-    workflow_changed(action->editor);
-}
-
-/** Switch the selected agent's tool access. */
-static void access_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    const struct ChoiceAction *action = context;
-    Zist_WorkflowNode *node = selected_node(action->editor);
-    if (!node || node->type->kind != ZIST_NODE_AGENT) return;
-    node->agent.access = access_choices[action->value];
-    ca_div_invalidate(action->editor->props);
-    workflow_changed(action->editor);
-}
-
-/** Open the selected document node's file. */
-static void open_source_clicked(Ca_Button *button, void *context)
+/** Show or hide the inspector panel and give its space to the canvas. */
+static void toggle_inspector(Ca_Button *button, void *context)
 {
     (void)button;
     Zist_Editor *editor = context;
-    Zist_WorkflowNode *node = selected_node(editor);
-    const char *root = node && node->scope == ZIST_SOURCE_PROJECT ? editor->root : editor->flow_directory;
-    if (node && node->source_path && root) zist_file_workspace_open(editor->files, root, node->source_path);
+    editor->inspector_hidden = !editor->inspector_hidden;
+    ca_set_hidden(zist_graph_inspector_div(editor->inspector), editor->inspector_hidden);
+    update_controls(editor);
+    resize_canvas(editor);
 }
 
-/** Draw the selected node's editable properties below the toolbar. */
-static void build_props(Ca_Div *div, void *context)
+/** Apply an inspector request to the model, the graph selection, or the workspace. */
+static void inspector_event(const Zist_InspectorEvent *event, void *context)
 {
     Zist_Editor *editor = context;
-    Zist_WorkflowNode *node = selected_node(editor);
-    ca_set_hidden(div, node == NULL);
-    if (!node) return;
-    ca_reconcile_key(node->key);
-    ca_text(&(Ca_TextDesc){.text = "Name", .style = "zist-props-label"});
-    ca_input(&(Ca_InputDesc){.text = node->title ? node->title : "", .placeholder = node->type->name,
-        .max_length = 63, .style = "zist-input zist-props-input", .on_change = title_changed, .change_data = editor});
-    if (node->type->kind == ZIST_NODE_AGENT) {
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-seg"});
-        for (int i = 0; i < ZIST_PROVIDER_COUNT; ++i) {
-            editor->provider_actions[i] = (struct ChoiceAction){.editor = editor, .value = i};
-            ca_btn_begin(&(Ca_BtnDesc){.text = zist_agent_provider_name((Zist_AgentProvider)i),
-                .style = node->agent.provider == (Zist_AgentProvider)i ? "zist-seg-btn active" : "zist-seg-btn",
-                .on_click = provider_clicked, .click_data = &editor->provider_actions[i]});
-            ca_btn_end();
-        }
-        ca_div_end();
-        ca_reconcile_key(node->agent.provider == ZIST_PROVIDER_CODEX ? "model-codex" : "model-claude");
-        ca_input(&(Ca_InputDesc){.text = node->agent.model, .placeholder = "Default model",
-            .max_length = ZIST_MODEL_SIZE - 1, .style = "zist-input zist-props-input",
-            .on_change = model_changed, .change_data = editor});
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-seg"});
-        for (size_t i = 0; i < ACCESS_COUNT; ++i) {
-            editor->access_actions[i] = (struct ChoiceAction){.editor = editor, .value = (int)i};
-            bool active = node->agent.access == access_choices[i] ||
-                          (i == 0 && node->agent.access == ZIST_ACCESS_NONE);
-            Ca_Button *choice = ca_btn_begin(&(Ca_BtnDesc){.text = access_labels[i],
-                .style = active ? "zist-seg-btn active" : "zist-seg-btn",
-                .on_click = access_clicked, .click_data = &editor->access_actions[i]});
-            ca_btn_end();
-            ca_tooltip_for_widget(choice, &(Ca_TooltipDesc){.text = access_tips[i]});
-        }
-        ca_div_end();
-    } else if (node->source_path) {
-        ca_text(&(Ca_TextDesc){.text = node->source_path, .style = "zist-props-label"});
-        ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_GO_TO_FILE "  Open", .style = "zist-button",
-                                   .on_click = open_source_clicked, .click_data = editor});
-        ca_btn_end();
-    } else if (node->type->kind == ZIST_NODE_CHAT) {
-        ca_text(&(Ca_TextDesc){.text = "Each chat message enters the workflow here.", .style = "zist-props-label"});
+    switch (event->type) {
+    case ZIST_INSPECTOR_EDITED:
+        workflow_changed(editor);
+        break;
+    case ZIST_INSPECTOR_SELECT:
+        select_node(editor, event->node);
+        break;
+    case ZIST_INSPECTOR_OPEN_SOURCE: {
+        Zist_WorkflowNode *node = zist_workflow_find(&editor->workflow, event->node);
+        const char *root = node && node->scope == ZIST_SOURCE_PROJECT ? editor->root : editor->flow_directory;
+        if (node && node->source_path && root) zist_file_workspace_open(editor->files, root, node->source_path);
+        break;
+    }
+    case ZIST_INSPECTOR_REMOVE:
+        remove_selected(NULL, editor);
+        break;
     }
 }
 
@@ -688,6 +614,13 @@ static void editor_key(const Ca_Event *event, void *context)
         if (key == CA_KEY_DELETE || key == CA_KEY_BACKSPACE) remove_selected(NULL, editor);
         else if (key == CA_KEY_F && editor->workflow.nodes.count) fit_clicked(NULL, editor);
     }
+}
+
+/** Close the workspace tab of a Library document that was moved to the trash. */
+static void forget_workspace_file(const char *root, const char *path, void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_forget(editor->files, root, path);
 }
 
 /** Open the selected Inspector file in the central workspace. */
@@ -755,6 +688,10 @@ static void menu_selected(void *context)
     case COMMAND_SIDEBAR:
         zist_navigation_toggle(editor->navigation);
         break;
+    case COMMAND_INSPECTOR:
+        zist_file_workspace_show_page(editor->files, PAGE_GRAPH);
+        toggle_inspector(NULL, editor);
+        break;
     case COMMAND_NAVIGATION:
         zist_navigation_command(editor->navigation, action->navigation);
         break;
@@ -789,6 +726,7 @@ static void install_menus(Zist_Editor *editor)
         {2, SHORTCUT("Graph", "2"), COMMAND_GRAPH, 0},
         {2, NULL, 0, 0},
         {2, SHORTCUT("Toggle sidebar", "B"), COMMAND_SIDEBAR, 0},
+        {2, "Toggle inspector", COMMAND_INSPECTOR, 0},
         {2, "Fit graph", COMMAND_FIT, 0},
     };
     _Static_assert(sizeof(entries) / sizeof(entries[0]) == MENU_ITEM_COUNT, "Menu storage must match its entries");
@@ -812,17 +750,18 @@ static void install_menus(Zist_Editor *editor)
     ca_window_set_title_bar_menus(editor->window, menus, MENU_COUNT);
 }
 
-/** Redraw the graph whenever run states change. */
+/** Redraw the graph and the inspector whenever run states change. */
 static void run_event(const Zist_RunEvent *event, void *context)
 {
     Zist_Editor *editor = context;
     if (event->type == ZIST_RUN_STATES_CHANGED || event->type == ZIST_RUN_STARTED || event->type == ZIST_RUN_FINISHED) {
         ca_div_invalidate(editor->canvas);
+        if (editor->inspector) zist_graph_inspector_refresh(editor->inspector);
         update_controls(editor);
     }
 }
 
-/** Build the graph page: toolbar, properties row, canvas host, and footer. */
+/** Build the graph page: toolbar, canvas host, inspector panel, and footer. */
 static void build_graph_page(Zist_Editor *editor)
 {
     editor->graph_page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-page"});
@@ -851,13 +790,18 @@ static void build_graph_page(Zist_Editor *editor)
     });
     ca_btn_end();
     ca_tooltip_for_widget(editor->remove_button, &(Ca_TooltipDesc){.text = "Delete selection"});
-    ca_div_end();
-    editor->props = ca_div_begin(&(Ca_DivDesc){.style = "zist-props", .hidden = true});
+    editor->inspector_button = ca_btn_begin(&(Ca_BtnDesc){
+        .text = CA_ICON_NF_COD_LAYOUT_SIDEBAR_RIGHT, .style = "zist-button icon on",
+        .on_click = toggle_inspector, .click_data = editor,
+    });
+    ca_btn_end();
+    ca_tooltip_for_widget(editor->inspector_button, &(Ca_TooltipDesc){.text = "Toggle inspector"});
     ca_div_end();
     ca_div_end();
 
     editor->canvas = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-canvas-host"});
     ca_div_end();
+    editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, inspector_event, editor);
     editor->footer = ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
     editor->count = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-count"});
     editor->hint = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-hint"});
@@ -898,11 +842,10 @@ static bool build_shell(Zist_Editor *editor)
     ca_div_end();
     ca_split_end();
     ca_ui_end();
-    return navigation_mounted && editor->chat && editor->files && editor->props &&
-           ca_div_set_builder(editor->props, build_props, editor);
+    if (editor->inspector) zist_graph_inspector_set_flow(editor->inspector, editor->flow);
+    return navigation_mounted && editor->chat && editor->files && editor->inspector;
 }
 
-/** Fit the canvas between the measured graph header and footer while the Graph page is shown. */
 static void resize_canvas(void *context)
 {
     Zist_Editor *editor = context;
@@ -915,10 +858,12 @@ static void resize_canvas(void *context)
     float top = ca_div_get_layout_height(editor->header);
     float footer = ca_div_get_layout_height(editor->footer);
     if (width <= 0 || height <= top + footer || top <= 0 || footer <= 0) return;
-    const float rect[4] = {0, top, width, height - top - footer};
+    float panel = editor->inspector_hidden ? 0.0f : fminf((float)INSPECTOR_WIDTH, fmaxf(0.0f, width - CANVAS_MIN_WIDTH));
+    const float rect[4] = {0, top, width - panel, height - top - footer};
     if (!memcmp(rect, editor->canvas_rect, sizeof(rect))) return;
     memcpy(editor->canvas_rect, rect, sizeof(rect));
     ca_div_set_absolute_rect(editor->canvas, rect[0], rect[1], rect[2], rect[3]);
+    if (panel > 0) ca_div_set_absolute_rect(zist_graph_inspector_div(editor->inspector), rect[2], top, panel, rect[3]);
     ca_instance_request_frame_after(editor->instance, 0);
 }
 
@@ -933,7 +878,8 @@ static void editor_window_closed(const Ca_Event *event, void *context)
 static Ca_Stylesheet *parse_styles(void)
 {
     const char *const sheets[] = {
-        zist_theme_css, editor_css, zist_navigation_css, zist_file_workspace_css, zist_markdown_css, zist_chat_css,
+        zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
+        zist_markdown_css, zist_chat_css,
     };
     size_t size = 1;
     for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) size += strlen(sheets[i]);
@@ -971,7 +917,7 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         return NULL;
     }
     editor->navigation = zist_navigation_create(instance, directory, editor->flows, &(Zist_NavigationCallbacks){
-        .add_document = add_document_node, .open_file = open_workspace_file,
+        .add_document = add_document_node, .document_removed = forget_workspace_file, .open_file = open_workspace_file,
         .project_changed = project_changed, .show_graph = show_graph, .context = editor,
     });
     if (!editor->navigation || !open_project(editor, zist_navigation_root(editor->navigation))) {
@@ -1032,6 +978,7 @@ void zist_editor_destroy(Zist_Editor *editor)
     save_workflow(editor);
     zist_runner_destroy(editor->runner);
     zist_chat_destroy(editor->chat);
+    zist_graph_inspector_destroy(editor->inspector);
     ca_node_graph_destroy(&editor->graph);
     zist_workflow_destroy(&editor->workflow);
     zist_navigation_destroy(editor->navigation);

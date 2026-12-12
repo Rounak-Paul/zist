@@ -27,6 +27,9 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
 /** Open a project-relative file in the central workspace, reusing an existing tab. */
 void zist_file_workspace_open(Zist_FileWorkspace *workspace, const char *root, const char *path);
 
+/** Close the tab of a file that was removed outside the workspace, discarding unsaved edits. */
+void zist_file_workspace_forget(Zist_FileWorkspace *workspace, const char *root, const char *path);
+
 /** Return the active pinned page index, or -1 while a file tab is active. */
 int zist_file_workspace_page(const Zist_FileWorkspace *workspace);
 

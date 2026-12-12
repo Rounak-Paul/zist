@@ -9,69 +9,59 @@
 #include <stdio.h>
 
 const char zist_navigation_css[] =
-    ".zist-nav-rail { width: 44px; padding: 8px 6px; gap: 4px; flex-shrink: 0;"
-        " overflow: hidden; background: var(--zist-surface); }"
-    ".zist-rail-tab { width: 32px; height: 32px; padding: 0px; flex-shrink: 0;"
-        " justify-content: center; align-items: center; border-width: 0px; border-radius: 6px;"
-        " background: transparent; color: var(--zist-muted);"
-        " transition: background-color 120ms ease, color 120ms ease; }"
-    ".zist-rail-tab:hover { background: var(--zist-hover); color: var(--zist-text); }"
-    ".zist-rail-tab.active { background: var(--zist-selected); color: var(--zist-accent); }"
-    ".zist-rail-icon { font-size: 16px; }"
+    ".zist-nav-rail { width: 40px; padding: 4px 0px; gap: 2px; flex-shrink: 0; overflow: hidden; background: var(--zist-surface); border-right-width: 1px; border-right-color: var(--zist-line); }"
+    ".zist-rail-tab { width: 39px; height: 34px; padding: 0px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 0px; background: transparent; color: var(--zist-faint); border-width: 0px; border-left-width: 2px; border-left-color: transparent; transition: color 120ms ease; }"
+    ".zist-rail-tab:hover { color: var(--zist-text); }"
+    ".zist-rail-tab.active { background: transparent; color: var(--zist-accent); border-left-color: var(--zist-accent); }"
+    ".zist-rail-icon { font-size: 15px; }"
     ".zist-rail-spacer { flex-grow: 1; }"
     ".zist-nav-pane { min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-surface); }"
-    ".zist-nav-header { width: 100%; padding: 10px 8px 6px 14px; gap: 2px; flex-shrink: 0; overflow: hidden; }"
-    ".zist-nav-heading { width: 100%; height: 26px; gap: 2px; align-items: center; }"
-    ".zist-nav-title { flex-grow: 1; min-width: 0px; color: var(--zist-text); font-size: 13px; font-weight: bold; }"
-    ".zist-project-name { color: var(--zist-muted); font-size: 11px; }"
-    ".zist-nav-context { height: 20px; padding: 0px; gap: 5px; align-items: center; justify-content: start;"
+    ".zist-nav-header { width: 100%; padding: 6px 6px 6px 12px; gap: 0px; flex-shrink: 0; overflow: hidden; }"
+    ".zist-nav-heading { width: 100%; height: 24px; gap: 0px; align-items: center; }"
+    ".zist-nav-title { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 11px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-project-name { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
+    ".zist-nav-context { height: 20px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; padding: 0px; gap: 5px; align-items: center; justify-content: start;"
         " border-width: 0px; background: transparent; color: var(--zist-muted); font-size: 11px; }"
     ".zist-nav-context:hover { color: var(--zist-accent); }"
-    ".zist-nav-actions { gap: 4px; align-items: center; flex-wrap: wrap; }"
-    ".zist-nav-list { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 2px 6px 8px 6px;"
-        " overflow-y: auto; overflow-x: hidden; }"
-    ".zist-nav-row { width: 100%; height: 26px; flex-shrink: 0; gap: 6px; padding: 0px 8px;"
-        " align-items: center; justify-content: start; border-width: 0px; border-radius: 5px; overflow: hidden;"
-        " background: transparent; transition: background-color 100ms ease; }"
+    ".zist-nav-actions { min-width: 0px; gap: 4px; align-items: center; flex-wrap: wrap; }"
+    ".zist-nav-list { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 0px 0px 6px 0px; overflow-y: auto; overflow-x: hidden; }"
+    ".zist-nav-row { width: 100%; height: 24px; flex-shrink: 0; gap: 6px; padding: 0px 10px; align-items: center; justify-content: start; border-radius: 0px; overflow: hidden; background: transparent; border-width: 0px; border-left-width: 2px; border-left-color: transparent; transition: background-color 100ms ease; }"
     ".zist-nav-row:hover { background: var(--zist-hover); }"
-    ".zist-nav-row.selected { background: var(--zist-selected); }"
+    ".zist-nav-row.selected { background: var(--zist-selected); border-left-color: var(--zist-accent); }"
     ".zist-nav-chevron { width: 12px; flex-shrink: 0; color: var(--zist-faint); font-size: 11px; }"
     ".zist-nav-icon { width: 16px; flex-shrink: 0; color: var(--zist-muted); font-size: 13px; }"
     ".zist-nav-icon.folder { color: #7fae98; }"
     ".zist-nav-icon.active { color: var(--zist-accent); font-size: 9px; }"
-    ".zist-nav-name { min-width: 0px; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-nav-name { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-dim); font-size: 12px; }"
     ".zist-nav-row.selected .zist-nav-name { color: var(--zist-text); }"
-    ".zist-nav-hint { padding: 4px 10px 8px 10px; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-nav-hint { padding: 2px 12px 6px 12px; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-nav-footer { width: 100%; padding: 5px 12px 7px 12px; flex-shrink: 0; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 10px; border-top-width: 1px; border-top-color: var(--zist-line); }"
     ".zist-nav-status { padding-top: 4px; color: var(--zist-warn); font-size: 11px; }"
-    ".zist-nav-details { margin: 0px 8px 8px 8px; padding: 10px; gap: 8px; flex-shrink: 0;"
-        " border-radius: 7px; background: var(--zist-raised); overflow: hidden; }"
-    ".zist-nav-path { color: var(--zist-muted); font-size: 11px; }"
+    ".zist-nav-details { padding: 10px; gap: 6px; flex-shrink: 0; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); overflow: hidden; }"
+    ".zist-nav-path { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
     ".zist-nav-buttons { gap: 4px; align-items: center; justify-content: end; }"
-    ".zist-nav-search { padding: 2px 8px 6px 8px; flex-shrink: 0; }"
-    ".zist-nav-form { margin: 0px 8px 6px 8px; padding: 8px; gap: 6px; flex-shrink: 0; border-radius: 7px;"
-        " background: var(--zist-raised); }"
-    ".zist-nav-section { width: 100%; height: 28px; flex-shrink: 0; gap: 4px; padding: 6px 0px 0px 8px;"
-        " align-items: center; }"
-    ".zist-nav-section-title { flex-grow: 1; min-width: 0px; color: var(--zist-muted); font-size: 10px;"
-        " font-weight: bold; }"
-    ".zist-nav-create { width: 100%; padding: 2px 2px 6px 2px; gap: 4px; flex-shrink: 0; }"
+    ".zist-nav-search { padding: 0px 10px 6px 10px; flex-shrink: 0; }"
+    ".zist-nav-form { margin: 0px 10px 6px 10px; padding: 8px; gap: 6px; flex-shrink: 0; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); }"
+    ".zist-nav-form .zist-input, .zist-nav-details .zist-input { border-color: var(--zist-edge); background: var(--zist-surface); }"
+    ".zist-nav-section { width: 100%; height: 26px; flex-shrink: 0; gap: 4px; padding: 4px 6px 0px 12px; align-items: center; }"
+    ".zist-nav-section-title { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-nav-create { width: 100%; padding: 2px 10px 6px 10px; gap: 4px; flex-shrink: 0; }"
+    ".zist-nav-confirm { width: 100%; padding: 8px 10px 8px 10px; gap: 6px; flex-shrink: 0; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-danger); background: var(--zist-raised); }"
+    ".zist-nav-confirm-title { width: 100%; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
     ".zist-nav-create-hint { padding-left: 4px; color: var(--zist-faint); font-size: 10px; }"
-    ".zist-flow-row { width: 100%; height: 44px; flex-shrink: 0; gap: 8px; padding: 0px 8px;"
-        " align-items: center; justify-content: start; border-width: 0px; border-radius: 6px; overflow: hidden;"
-        " background: transparent; transition: background-color 100ms ease; }"
+    ".zist-flow-row { width: 100%; height: 40px; flex-shrink: 0; gap: 8px; padding: 0px 10px; align-items: center; justify-content: start; border-radius: 0px; overflow: hidden; background: transparent; border-width: 0px; border-left-width: 2px; border-left-color: transparent; transition: background-color 100ms ease; }"
     ".zist-flow-row:hover { background: var(--zist-hover); }"
-    ".zist-flow-row.selected { background: var(--zist-selected); }"
+    ".zist-flow-row.selected { background: var(--zist-selected); border-left-color: var(--zist-accent); }"
     ".zist-flow-text { flex-grow: 1; min-width: 0px; gap: 2px; overflow: hidden; }"
-    ".zist-flow-name { color: var(--zist-dim); font-size: 12px; }"
+    ".zist-flow-name { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-dim); font-size: 12px; }"
     ".zist-flow-row.selected .zist-flow-name { color: var(--zist-text); }"
     ".zist-flow-name.active { color: var(--zist-text); font-weight: bold; }"
-    ".zist-flow-summary { color: var(--zist-faint); font-size: 11px; }"
-    ".zist-flow-badge { flex-shrink: 0; padding: 1px 6px; border-radius: 4px; background: var(--zist-accent-soft);"
-        " color: var(--zist-accent); font-size: 10px; }"
-    ".zist-flow-title { flex-grow: 1; min-width: 0px; color: var(--zist-text); font-size: 13px; font-weight: bold; }"
+    ".zist-flow-summary { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-flow-badge { flex-shrink: 0; padding: 0px 5px; border-radius: 2px; background: var(--zist-accent-soft); color: var(--zist-accent); font-size: 10px; }"
+    ".zist-flow-title { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 13px; font-weight: bold; }"
     ".zist-flow-detail { color: var(--zist-dim); font-size: 11px; }"
     ".zist-flow-spacer { flex-grow: 1; }"
-    ".zist-flow-card { width: 100%; flex-shrink: 0; }";
+    ".zist-flow-card { width: 100%; padding: 0px 10px 8px 10px; flex-shrink: 0; }";
 
 typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_COUNT } Tab;
 typedef enum { FORM_NONE, FORM_CREATE, FORM_RENAME, FORM_DELETE } FormMode;
@@ -84,8 +74,8 @@ static const char *const tab_icons[] = {CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAY
 
 static const char *flow_menu[] = {"Use this flow", "Open graph", "Rename…", "Duplicate", "Move to trash…"};
 enum { FLOW_MENU_USE, FLOW_MENU_GRAPH, FLOW_MENU_RENAME, FLOW_MENU_DUPLICATE, FLOW_MENU_TRASH, FLOW_MENU_COUNT };
-static const char *document_menu[] = {"Open", "Add to graph"};
-enum { DOCUMENT_MENU_OPEN, DOCUMENT_MENU_ADD, DOCUMENT_MENU_COUNT };
+static const char *document_menu[] = {"Open", "Add to graph", "Move to trash…"};
+enum { DOCUMENT_MENU_OPEN, DOCUMENT_MENU_ADD, DOCUMENT_MENU_TRASH, DOCUMENT_MENU_COUNT };
 
 /** A file tree or library row's click and context-menu target; paths are borrowed from the current catalog. */
 typedef struct RowAction {
@@ -134,6 +124,10 @@ struct Zist_Navigation {
         char *name;
         Ca_TextInput *input;
     } create;
+    struct Trash {
+        Zist_DocumentKind kind;
+        char *path, *name;
+    } trash;
     char *query, *flow_selected;
     Ca_TextInput *search;
     struct Form {
@@ -173,6 +167,14 @@ static void clear_create(Zist_Navigation *navigation)
 {
     free(navigation->create.name);
     navigation->create = (struct Create){0};
+}
+
+/** Close the Library's move-to-trash confirmation. */
+static void clear_trash(Zist_Navigation *navigation)
+{
+    free(navigation->trash.path);
+    free(navigation->trash.name);
+    navigation->trash = (struct Trash){0};
 }
 
 /** Close the open flow form. */
@@ -239,6 +241,7 @@ static void catalog_event(const Zist_FlowEvent *event, void *context)
     case ZIST_FLOWS_ACTIVATED:
         replace_text(&navigation->selected[TAB_LIBRARY], NULL);
         clear_create(navigation);
+        clear_trash(navigation);
         load_library(navigation);
         break;
     default:
@@ -371,14 +374,71 @@ static void document_menu_selected(int item, void *context)
     } else if (item == DOCUMENT_MENU_ADD) {
         bool added = navigation->callbacks.add_document(row->name, row->path, row->skill, navigation->callbacks.context);
         navigation->status = added ? NULL : "Could not add this document to the graph";
+    } else if (item == DOCUMENT_MENU_TRASH) {
+        clear_create(navigation);
+        clear_trash(navigation);
+        navigation->trash = (struct Trash){.kind = row->skill ? ZIST_SKILL : ZIST_INSTRUCTION,
+                                           .path = own_text(row->path), .name = own_text(row->name)};
+        if (!navigation->trash.path || !navigation->trash.name) clear_trash(navigation);
+        navigation->status = NULL;
     }
     invalidate(navigation);
+}
+
+/** Dismiss the move-to-trash confirmation. */
+static void cancel_trash_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Navigation *navigation = context;
+    clear_trash(navigation);
+    invalidate(navigation);
+}
+
+/** Move the confirmed document to the trash, close its open tab, and relist the Library. */
+static void confirm_trash_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Navigation *navigation = context;
+    if (!navigation->trash.path || !navigation->library.root) return;
+    const char *error;
+    if (zist_flows_trash_document(navigation->flows, zist_flows_active(navigation->flows), navigation->trash.kind,
+                                  navigation->trash.path, &error)) {
+        navigation->callbacks.document_removed(navigation->library.root, navigation->trash.path,
+                                               navigation->callbacks.context);
+        const char *selected = navigation->selected[TAB_LIBRARY];
+        if (selected && !strcmp(selected, navigation->trash.path)) replace_text(&navigation->selected[TAB_LIBRARY], NULL);
+        clear_trash(navigation);
+        load_library(navigation);
+    }
+    navigation->status = error;
+    invalidate(navigation);
+}
+
+/** Draw the inline confirmation below the Library row being moved to the trash. */
+static void draw_trash_confirm(Zist_Navigation *navigation)
+{
+    char prompt[ZIST_DOCUMENT_NAME_LIMIT + 40];
+    snprintf(prompt, sizeof(prompt), "Move “%s” to the trash?", navigation->trash.name);
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-confirm"});
+    ca_text(&(Ca_TextDesc){.text = prompt, .wrap = true, .style = "zist-nav-confirm-title"});
+    ca_text(&(Ca_TextDesc){.text = "It moves to ~/.zist/trash. Graph nodes that use it are skipped until you "
+                           "remove them.", .wrap = true, .style = "zist-flow-detail"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-buttons"});
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Cancel", .style = "zist-button",
+                               .on_click = cancel_trash_clicked, .click_data = navigation});
+    ca_btn_end();
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Move to trash", .style = "zist-button danger",
+                               .on_click = confirm_trash_clicked, .click_data = navigation});
+    ca_btn_end();
+    ca_div_end();
+    ca_div_end();
 }
 
 /** Open the inline name field for a new Library document of kind. */
 static void start_create(Zist_Navigation *navigation, Zist_DocumentKind kind)
 {
     clear_create(navigation);
+    clear_trash(navigation);
     navigation->create = (struct Create){.active = true, .kind = kind};
     open_tab(navigation, TAB_LIBRARY);
 }
@@ -435,7 +495,7 @@ static void draw_row(Zist_Navigation *navigation, const RowAction *source, const
     navigation->rows = row;
     const char *selected = navigation->selected[navigation->tab];
     ca_reconcile_key(row->path);
-    ca_btn_begin(&(Ca_BtnDesc){.height = 26, .style = selected && !strcmp(selected, row->path) ?
+    ca_btn_begin(&(Ca_BtnDesc){.height = 24, .style = selected && !strcmp(selected, row->path) ?
         "zist-nav-row selected" : "zist-nav-row", .on_click = select_row, .click_data = row});
     if (depth) {
         ca_div_begin(&(Ca_DivDesc){.width = (float)(depth > 12 ? 12 : depth) * 12.0f});
@@ -500,7 +560,7 @@ static void draw_section(Zist_Navigation *navigation, Zist_DocumentKind kind)
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-create"});
         navigation->create.input = ca_input(&(Ca_InputDesc){
             .text = navigation->create.name ? navigation->create.name : "",
-            .placeholder = skill ? "Skill name" : "Instruction name", .height = 28,
+            .placeholder = skill ? "Skill name" : "Instruction name", .height = 26,
             .max_length = ZIST_DOCUMENT_NAME_LIMIT, .style = "zist-input",
             .on_change = create_changed, .change_data = navigation,
         });
@@ -512,6 +572,9 @@ static void draw_section(Zist_Navigation *navigation, Zist_DocumentKind kind)
     for (size_t i = 0; i < catalog->count; ++i) {
         draw_row(navigation, &(RowAction){.path = documents[i].path, .name = documents[i].name, .skill = skill},
                  NULL, skill ? CA_ICON_NF_COD_SPARKLE : CA_ICON_NF_COD_BOOK, "zist-nav-icon", 0);
+        if (navigation->trash.path && navigation->trash.kind == kind && !strcmp(navigation->trash.path, documents[i].path)) {
+            draw_trash_confirm(navigation);
+        }
     }
     if (!catalog->count && !creating) {
         ca_text(&(Ca_TextDesc){.text = skill ? "Reusable procedures. Wire a skill into an agent's Skills input." :
@@ -528,7 +591,7 @@ static void draw_library(Zist_Navigation *navigation)
     draw_section(navigation, ZIST_SKILL);
     ca_div_end();
     if (navigation->instructions.count || navigation->skills.count) {
-        ca_text(&(Ca_TextDesc){.text = "Right-click to add to graph", .style = "zist-nav-hint"});
+        ca_text(&(Ca_TextDesc){.text = "Right-click to add to graph or trash", .style = "zist-nav-footer"});
     }
 }
 
@@ -760,7 +823,7 @@ static void draw_form_buttons(Zist_Navigation *navigation, const char *label, co
 static void draw_name_field(Zist_Navigation *navigation, const char *placeholder)
 {
     navigation->form.input = ca_input(&(Ca_InputDesc){
-        .text = navigation->form.name ? navigation->form.name : "", .placeholder = placeholder, .height = 30,
+        .text = navigation->form.name ? navigation->form.name : "", .placeholder = placeholder, .height = 26,
         .max_length = ZIST_FLOW_NAME_LIMIT, .style = "zist-input", .on_change = form_changed, .change_data = navigation,
     });
     if (navigation->form.input) ca_input_focus(navigation->form.input);
@@ -883,7 +946,7 @@ static void draw_flows(Zist_Navigation *navigation)
 {
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-search"});
     navigation->search = ca_input(&(Ca_InputDesc){.text = navigation->query ? navigation->query : "",
-        .placeholder = CA_ICON_NF_COD_SEARCH "  Search flows", .height = 28, .max_length = 128, .style = "zist-input",
+        .placeholder = CA_ICON_NF_COD_SEARCH "  Search flows", .height = 26, .max_length = 128, .style = "zist-input",
         .on_change = search_changed, .change_data = navigation});
     ca_div_end();
     if (navigation->focus_search && navigation->search && navigation->form.mode == FORM_NONE) {
@@ -1109,6 +1172,10 @@ bool zist_navigation_key(Zist_Navigation *navigation, const Ca_Event *event)
         }
         return true;
     }
+    if (escape && navigation->trash.path) {
+        cancel_trash_clicked(NULL, navigation);
+        return true;
+    }
     if (navigation->form.mode == FORM_NONE) return false;
     bool typing = navigation->form.input && ca_input_is_focused(navigation->form.input);
     if (enter && typing) {
@@ -1129,7 +1196,7 @@ const char *zist_navigation_root(const Zist_Navigation *navigation)
 
 bool zist_navigation_is_editing(const Zist_Navigation *navigation)
 {
-    return navigation && (navigation->create.active || navigation->form.mode != FORM_NONE);
+    return navigation && (navigation->create.active || navigation->trash.path || navigation->form.mode != FORM_NONE);
 }
 
 void zist_navigation_close_picker(Zist_Navigation *navigation)
@@ -1147,6 +1214,7 @@ void zist_navigation_destroy(Zist_Navigation *navigation)
     clear_flow_rows(navigation);
     for (size_t i = 0; i < TAB_COUNT; ++i) free(navigation->selected[i]);
     clear_create(navigation);
+    clear_trash(navigation);
     clear_form(navigation);
     free(navigation->pending_root);
     free(navigation->query);

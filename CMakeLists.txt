@@ -53,6 +53,7 @@ add_executable(zist
     src/agent_panel.c
     src/cli_process.c
     src/editor.c
+    src/graph_inspector.c
     src/file_workspace.c
     src/markdown.c
     src/document_editor.c

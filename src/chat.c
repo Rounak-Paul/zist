@@ -11,44 +11,60 @@
 const char zist_chat_css[] =
     ".zist-chat { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
         " overflow: hidden; background: var(--zist-bg); }"
-    ".zist-chat-log { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 28px 20px 16px 20px;"
-        " align-items: center; overflow-y: auto; overflow-x: hidden; }"
-    ".zist-chat-column { width: 100%; max-width: 760px; gap: 22px; flex-shrink: 0; }"
+    ".zist-chat-log { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 24px 20px 16px 20px; align-items: center; overflow-y: auto; overflow-x: hidden; }"
+    ".zist-chat-column { width: 100%; max-width: 760px; gap: 24px; flex-shrink: 0; }"
     ".zist-chat-turn { width: 100%; gap: 16px; }"
-    ".zist-chat-user { align-self: flex-end; max-width: 85%; padding: 10px 14px; border-radius: 12px;"
-        " background: var(--zist-raised); }"
-    ".zist-chat-user-text { color: var(--zist-text); font-size: 14px; }"
+    ".zist-chat-user-row { width: 100%; padding-left: 72px; justify-content: flex-end; }"
+    ".zist-chat-user { min-width: 0px; flex-shrink: 1; padding: 8px 12px; border-radius: 0px; border-width: 0px; border-right-width: 2px; border-right-color: var(--zist-accent); background: var(--zist-raised); }"
+    ".zist-chat-user-text { min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 14px; }"
     ".zist-chat-block { width: 100%; gap: 8px; }"
-    ".zist-chat-head { width: 100%; gap: 8px; align-items: center; }"
-    ".zist-chat-dot { font-size: 9px; color: var(--zist-muted); }"
-    ".zist-chat-dot.running { color: var(--zist-accent); }"
-    ".zist-chat-dot.failed { color: var(--zist-danger); }"
-    ".zist-chat-title { color: var(--zist-text); font-size: 13px; font-weight: bold; }"
-    ".zist-chat-provider { color: var(--zist-muted); font-size: 12px; }"
-    ".zist-chat-usage { flex-grow: 1; min-width: 0px; color: var(--zist-faint); font-size: 11px; text-align: right; }"
-    ".zist-chat-body { width: 100%; padding-left: 17px; gap: 8px; }"
-    ".zist-chat-muted { color: var(--zist-muted); font-size: 12px; }"
-    ".zist-chat-error { color: var(--zist-danger); font-size: 12px; }"
-    ".zist-chat-notice { width: 100%; padding-left: 17px; color: var(--zist-muted); font-size: 12px; }"
-    ".zist-chat-approval { width: 100%; padding: 10px 12px; gap: 8px; border-radius: 8px;"
-        " background: var(--zist-warn-soft); }"
+    ".zist-chat-head { width: 100%; height: 22px; gap: 8px; align-items: center; }"
+    ".zist-chat-avatar { width: 20px; height: 20px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 3px; background: var(--zist-claude-soft); }"
+    ".zist-chat-avatar.codex { background: var(--zist-codex-soft); }"
+    ".zist-chat-avatar-icon { color: var(--zist-claude); font-size: 12px; }"
+    ".zist-chat-avatar-icon.codex { color: var(--zist-codex); }"
+    ".zist-chat-title { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
+    ".zist-chat-provider { flex-shrink: 0; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
+    ".zist-chat-state { flex-shrink: 0; padding: 0px 5px; border-radius: 2px; font-size: 10px; background: var(--zist-accent-soft); color: var(--zist-accent); }"
+    ".zist-chat-state.failed { background: var(--zist-danger-soft); color: var(--zist-danger); }"
+    ".zist-chat-usage { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; padding-left: 8px; color: var(--zist-faint); font-size: 10px; text-align: right; }"
+    ".zist-chat-body { width: 100%; padding-left: 28px; gap: 8px; }"
+    ".zist-chat-muted { color: var(--zist-muted); font-size: 13px; }"
+    ".zist-chat-activity { width: 100%; padding: 4px 10px; gap: 8px; align-items: start; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-accent-soft); background: var(--zist-surface); }"
+    ".zist-chat-activity-icon { flex-shrink: 0; color: var(--zist-accent); font-size: 12px; }"
+    ".zist-chat-activity-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-callout { width: 100%; padding: 6px 10px; gap: 8px; align-items: start; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-danger); background: var(--zist-danger-soft); }"
+    ".zist-chat-callout-icon { flex-shrink: 0; color: var(--zist-danger); font-size: 13px; }"
+    ".zist-chat-callout-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; color: #f0b7bd; font-size: 12px; }"
+    ".zist-chat-notice { width: 100%; gap: 8px; align-items: start; }"
+    ".zist-chat-notice-icon { width: 20px; flex-shrink: 0; color: var(--zist-faint); font-size: 12px; }"
+    ".zist-chat-notice-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-chat-approval { width: 100%; padding: 10px 12px; gap: 8px; border-radius: 0px; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
     ".zist-chat-approval-title { color: var(--zist-warn); font-size: 12px; font-weight: bold; }"
-    ".zist-chat-approval-detail { color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-approval-detail { width: 100%; padding: 6px 10px; border-radius: 3px; background: var(--zist-bg); color: var(--zist-dim); font-size: 12px; }"
     ".zist-chat-row { gap: 6px; align-items: center; }"
-    ".zist-chat-empty { width: 100%; max-width: 760px; padding-top: 14vh; gap: 10px; flex-shrink: 0; }"
-    ".zist-chat-empty-title { color: var(--zist-text); font-size: 22px; font-weight: bold; }"
-    ".zist-chat-empty-text { color: var(--zist-muted); font-size: 13px; }"
-    ".zist-chat-composer { width: 100%; flex-shrink: 0; padding: 6px 20px 18px 20px; align-items: center; }"
-    ".zist-chat-box { width: 100%; max-width: 760px; padding: 10px 10px 8px 14px; gap: 6px; border-radius: 12px;"
-        " background: var(--zist-raised); }"
-    ".zist-chat-input { width: 100%; height: 76px; padding: 2px 0px; border-width: 0px; border-radius: 0px;"
-        " background: transparent; color: var(--zist-text); font-size: 14px; }"
+    ".zist-chat-empty { width: 100%; max-width: 760px; padding-top: 10vh; gap: 10px; flex-shrink: 0; }"
+    ".zist-chat-mark { width: 34px; height: 34px; margin-bottom: 4px; justify-content: center; align-items: center; border-radius: 4px; border-width: 1px; border-color: #2c4a3e; background: var(--zist-accent-soft); }"
+    ".zist-chat-mark-icon { color: var(--zist-accent); font-size: 17px; }"
+    ".zist-chat-empty-title { color: var(--zist-text); font-size: 18px; font-weight: bold; }"
+    ".zist-chat-empty-text { color: var(--zist-muted); font-size: 12px; }"
+    ".zist-chat-pipeline { width: 100%; padding: 8px 10px; gap: 8px; align-items: center; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
+    ".zist-chat-pipeline-label { flex-shrink: 0; color: var(--zist-faint); font-size: 10px; letter-spacing: 1px; }"
+    ".zist-chat-pipeline-flow { min-width: 0px; flex-shrink: 1; max-width: 280px; white-space: nowrap;"
+        " text-overflow: ellipsis; color: var(--zist-accent); font-size: 12px; font-weight: bold; }"
+    ".zist-chat-pipeline-agents { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap;"
+        " text-overflow: ellipsis; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-hints { width: 100%; padding-top: 2px; gap: 16px; flex-wrap: wrap; align-items: center; }"
+    ".zist-chat-hint { gap: 6px; align-items: center; }"
+    ".zist-kbd { padding: 1px 5px; border-radius: 2px; border-width: 1px; border-color: var(--zist-edge); background: var(--zist-surface); color: var(--zist-dim); font-size: 10px; }"
+    ".zist-chat-hint-text { color: var(--zist-faint); font-size: 10px; }"
+    ".zist-chat-composer { width: 100%; flex-shrink: 0; padding: 4px 20px 14px 20px; align-items: center; }"
+    ".zist-chat-box { width: 100%; max-width: 760px; padding: 10px 8px 8px 12px; gap: 6px; border-radius: 4px; border-width: 1px; border-color: var(--zist-edge); background: var(--zist-surface); }"
+    ".zist-chat-input { width: 100%; height: 52px; padding: 0px; border-width: 0px; border-radius: 0px; background: transparent; color: var(--zist-text); font-size: 13px; }"
     ".zist-chat-bar { width: 100%; gap: 4px; align-items: center; }"
-    ".zist-chat-chip { height: 24px; padding: 0px 8px; gap: 6px; flex-shrink: 0; border-width: 0px;"
-        " border-radius: 6px; background: var(--zist-accent-soft); color: var(--zist-accent); font-size: 11px;"
-        " transition: background-color 120ms ease; }"
+    ".zist-chat-chip { height: 22px; max-width: 280px; min-width: 0px; padding: 0px 7px; gap: 6px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; border-width: 0px; border-radius: 2px; background: var(--zist-accent-soft); color: var(--zist-accent); font-size: 11px; transition: background-color 120ms ease; }"
     ".zist-chat-chip:hover { background: var(--zist-accent-hover); }"
-    ".zist-chat-flow { flex-grow: 1; min-width: 0px; color: var(--zist-muted); font-size: 11px; }"
+    ".zist-chat-flow { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; padding: 0px 6px; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
     ".zist-chat-flow.error { color: var(--zist-warn); }";
 
 #define CHAT_LOG_ID "zist-chat-log"
@@ -285,16 +301,24 @@ static void build_item(Ca_Div *div, void *context)
     Item *item = context;
     zist_markdown_clear(&item->markdown);
     if (item->kind == ITEM_NOTICE) {
-        ca_text(&(Ca_TextDesc){.text = item->text, .wrap = true, .style = "zist-chat-notice"});
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-notice"});
+        ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_INFO, .style = "zist-chat-notice-icon"});
+        ca_text(&(Ca_TextDesc){.text = item->text, .wrap = true, .style = "zist-chat-notice-text"});
+        ca_div_end();
         return;
     }
     bool running = item->state == ZIST_STEP_RUNNING;
     bool failed = item->state == ZIST_STEP_FAILED;
+    bool codex = item->provider == ZIST_PROVIDER_CODEX;
     ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-head"});
-    ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_CIRCLE_FILLED,
-                           .style = running ? "zist-chat-dot running" : failed ? "zist-chat-dot failed" : "zist-chat-dot"});
+    ca_div_begin(&(Ca_DivDesc){.style = codex ? "zist-chat-avatar codex" : "zist-chat-avatar"});
+    ca_text(&(Ca_TextDesc){.text = codex ? CA_ICON_NF_COD_TERMINAL : CA_ICON_NF_COD_SPARKLE,
+                           .style = codex ? "zist-chat-avatar-icon codex" : "zist-chat-avatar-icon"});
+    ca_div_end();
     ca_text(&(Ca_TextDesc){.text = item->title, .style = "zist-chat-title"});
     ca_text(&(Ca_TextDesc){.text = zist_agent_provider_name(item->provider), .style = "zist-chat-provider"});
+    if (running) ca_text(&(Ca_TextDesc){.text = "Working", .style = "zist-chat-state"});
+    else if (failed) ca_text(&(Ca_TextDesc){.text = "Failed", .style = "zist-chat-state failed"});
     char usage[96];
     format_usage(&item->usage, usage, sizeof(usage));
     ca_text(&(Ca_TextDesc){.text = usage, .style = "zist-chat-usage"});
@@ -302,8 +326,13 @@ static void build_item(Ca_Div *div, void *context)
 
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-body"});
     if (item->length) zist_markdown_draw(&item->markdown, item->text);
-    else if (running) ca_text(&(Ca_TextDesc){.text = "Working…", .style = "zist-chat-muted"});
-    if (running && item->activity) ca_text(&(Ca_TextDesc){.text = item->activity, .wrap = true, .style = "zist-chat-muted"});
+    else if (running) ca_text(&(Ca_TextDesc){.text = "Thinking…", .style = "zist-chat-muted"});
+    if (running && item->activity) {
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-activity"});
+        ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_TOOLS, .style = "zist-chat-activity-icon"});
+        ca_text(&(Ca_TextDesc){.text = item->activity, .wrap = true, .style = "zist-chat-activity-text"});
+        ca_div_end();
+    }
 
     Approval *approvals = item->approvals.data;
     for (size_t i = 0; i < item->approvals.count; ++i) {
@@ -328,7 +357,12 @@ static void build_item(Ca_Div *div, void *context)
         }
         ca_div_end();
     }
-    if (item->error) ca_text(&(Ca_TextDesc){.text = item->error, .wrap = true, .style = "zist-chat-error"});
+    if (item->error) {
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-callout"});
+        ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_ERROR, .style = "zist-chat-callout-icon"});
+        ca_text(&(Ca_TextDesc){.text = item->error, .wrap = true, .style = "zist-chat-callout-text"});
+        ca_div_end();
+    }
     ca_div_end();
 }
 
@@ -343,20 +377,55 @@ static void update_flow(Zist_Chat *chat)
     ca_set_style(chat->flow, chat->status ? "zist-chat-flow error" : "zist-chat-flow");
 }
 
+#ifdef __APPLE__
+#define CHAT_KEY(key) "⌘" key
+#else
+#define CHAT_KEY(key) "Ctrl+" key
+#endif
+
+/** Draw a keyboard shortcut hint for the empty state. */
+static void draw_hint(const char *keys, const char *text)
+{
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-hint"});
+    ca_text(&(Ca_TextDesc){.text = keys, .style = "zist-kbd"});
+    ca_text(&(Ca_TextDesc){.text = text, .style = "zist-chat-hint-text"});
+    ca_div_end();
+}
+
+/** Draw the welcome screen: what a message does, the active flow's agents, and the key shortcuts. */
+static void draw_empty_state(Zist_Chat *chat)
+{
+    char agents[FLOW_SUMMARY_LIMIT];
+    bool has_agents = zist_workflow_describe(chat->workflow, agents, sizeof(agents)) > 0;
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-empty"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-mark"});
+    ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_COMMENT_DISCUSSION, .style = "zist-chat-mark-icon"});
+    ca_div_end();
+    ca_text(&(Ca_TextDesc){.text = "What are we building?", .style = "zist-chat-empty-title"});
+    ca_text(&(Ca_TextDesc){.text = "Each message runs through the active flow. Every agent keeps its own session, "
+                           "so follow-ups continue the same conversation.", .wrap = true, .style = "zist-chat-empty-text"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-pipeline"});
+    ca_text(&(Ca_TextDesc){.text = "FLOW", .style = "zist-chat-pipeline-label"});
+    ca_text(&(Ca_TextDesc){.text = chat->flow_name ? chat->flow_name : "Active flow", .style = "zist-chat-pipeline-flow"});
+    ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_ARROW_RIGHT, .style = "zist-chat-pipeline-label"});
+    ca_text(&(Ca_TextDesc){.text = has_agents ? agents : "No agents yet. Add one in the Graph tab.",
+                           .style = "zist-chat-pipeline-agents"});
+    ca_div_end();
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-hints"});
+    draw_hint(CHAT_KEY("↩"), "Send");
+    draw_hint(CHAT_KEY("K"), "Switch flow");
+    draw_hint(CHAT_KEY("2"), "Edit graph");
+    ca_div_end();
+    ca_div_end();
+}
+
 /** Draw the transcript, or the empty state before the first message. */
 static void build_log(Ca_Div *div, void *context)
 {
     (void)div;
     Zist_Chat *chat = context;
     if (!chat->turns.count) {
-        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-empty"});
-        ca_text(&(Ca_TextDesc){.text = "What are we building?", .style = "zist-chat-empty-title"});
-        char text[512];
-        snprintf(text, sizeof(text), "Your message runs through the %s flow. Each agent keeps its own session, so "
-                 "follow-ups continue the conversation. Edit the flow in the Graph tab, or switch flows from the chip "
-                 "below.", chat->flow_name ? chat->flow_name : "active");
-        ca_text(&(Ca_TextDesc){.text = text, .wrap = true, .style = "zist-chat-empty-text"});
-        ca_div_end();
+        draw_empty_state(chat);
         return;
     }
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-column"});
@@ -367,8 +436,10 @@ static void build_log(Ca_Div *div, void *context)
         snprintf(key, sizeof(key), "turn-%zu", i);
         ca_reconcile_key(key);
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-turn"});
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user-row"});
         ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user"});
         ca_text(&(Ca_TextDesc){.text = turn->message, .wrap = true, .style = "zist-chat-user-text"});
+        ca_div_end();
         ca_div_end();
         Item **items = turn->items.data;
         for (size_t j = 0; j < turn->items.count; ++j) {
@@ -417,8 +488,8 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         item->activity = NULL;
         if (!event->success && event->text) {
             char line[256];
-            snprintf(line, sizeof(line), "%s %s%s%s", CA_ICON_NF_COD_TOOLS, event->text,
-                     event->detail ? ": " : "", event->detail ? event->detail : "");
+            snprintf(line, sizeof(line), "%s%s%s", event->text, event->detail ? ": " : "",
+                     event->detail ? event->detail : "");
             item->activity = copy_prefix(line, 200);
         }
         refresh_item(item);
@@ -608,6 +679,7 @@ void zist_chat_set_flow(Zist_Chat *chat, const char *name)
 void zist_chat_workflow_changed(Zist_Chat *chat)
 {
     update_flow(chat);
+    if (!chat->turns.count) ca_div_invalidate(chat->log);
 }
 
 void zist_chat_tick(Zist_Chat *chat)

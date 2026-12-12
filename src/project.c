@@ -461,6 +461,14 @@ char *zist_project_read_file(const Zist_Project *project, const char *path, cons
     return text;
 }
 
+bool zist_project_is_document(const Zist_Project *project, Zist_DocumentKind kind, const char *path)
+{
+    if (!project->root || !is_library_member(kind, path)) return false;
+    char *resolved = resolve_entry(project, path, MODE_FILE);
+    free(resolved);
+    return resolved != NULL;
+}
+
 char *zist_project_read_document(const Zist_Project *project, Zist_DocumentKind kind,
                                  const char *path, const char **note)
 {

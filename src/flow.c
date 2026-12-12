@@ -563,14 +563,13 @@ char *zist_flows_duplicate(Zist_FlowStore *store, const char *name, const char *
     return created;
 }
 
-bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **error)
+/**
+ * Return an owned, unused path in ~/.zist/trash for "<stem> <time><extension>", creating the folder if needed.
+ * @param extension Suffix after the timestamp, or "" for a folder.
+ */
+static char *trash_target(Zist_FlowStore *store, const char *stem, const char *extension)
 {
-    *error = "Could not move the flow to the trash";
-    if (!zist_flows_find(store, name)) {
-        *error = "This flow no longer exists";
-        return false;
-    }
-    if (!zist_project_ensure_directory(&store->home, ".zist/trash")) return false;
+    if (!zist_project_ensure_directory(&store->home, ".zist/trash")) return NULL;
     char stamp[32];
     time_t now = time(NULL);
     struct tm local;
@@ -581,24 +580,36 @@ bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **err
 #endif
     if (!dated || !strftime(stamp, sizeof(stamp), "%Y-%m-%d %H.%M.%S", &local)) snprintf(stamp, sizeof(stamp), "removed");
 
-    char *source = join(store->flows.root, name);
     char *trash = join(store->home.root, ".zist/trash");
     char *target = NULL;
-    for (int attempt = 1; source && trash && attempt <= COPY_SUFFIX_LIMIT && !target; ++attempt) {
-        char entry[ZIST_FLOW_NAME_LIMIT + 48];
-        if (attempt == 1) snprintf(entry, sizeof(entry), "%s %s", name, stamp);
-        else snprintf(entry, sizeof(entry), "%s %s (%d)", name, stamp, attempt);
+    for (int attempt = 1; trash && attempt <= COPY_SUFFIX_LIMIT && !target; ++attempt) {
+        char entry[ZIST_FLOW_NAME_LIMIT + ZIST_DOCUMENT_NAME_LIMIT + 64];
+        int length = attempt == 1 ? snprintf(entry, sizeof(entry), "%s %s%s", stem, stamp, extension) :
+                     snprintf(entry, sizeof(entry), "%s %s (%d)%s", stem, stamp, attempt, extension);
+        if (length < 0 || (size_t)length >= sizeof(entry)) break;
         char *path = join(trash, entry);
         if (path && !exists(path)) target = path;
         else free(path);
     }
+    free(trash);
+    return target;
+}
+
+bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **error)
+{
+    *error = "Could not move the flow to the trash";
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return false;
+    }
+    char *source = join(store->flows.root, name);
+    char *target = source ? trash_target(store, name, "") : NULL;
     bool removed = false;
     if (target) {
         emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
         removed = move_path(source, target) >= 0;
     }
     free(source);
-    free(trash);
     free(target);
     if (!removed) return false;
 
@@ -612,6 +623,33 @@ bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **err
     }
     free(previous);
     return true;
+}
+
+bool zist_flows_trash_document(Zist_FlowStore *store, const char *flow, Zist_DocumentKind kind, const char *path,
+                               const char **error)
+{
+    Zist_Project library = {.root = zist_flows_directory(store, flow)};
+    if (!library.root) {
+        *error = "This flow no longer exists";
+        return false;
+    }
+    bool removed = false;
+    *error = "This document no longer exists";
+    if (zist_project_is_document(&library, kind, path)) {
+        *error = "Could not move the document to the trash";
+        const char *name = zist_project_basename(path);
+        const char *dot = strrchr(name, '.');
+        char stem[ZIST_FLOW_NAME_LIMIT + ZIST_DOCUMENT_NAME_LIMIT + 8];
+        snprintf(stem, sizeof(stem), "%s - %.*s", flow, (int)(dot - name), name);
+        char *source = join(library.root, path);
+        char *target = source ? trash_target(store, stem, dot) : NULL;
+        removed = target && move_path(source, target) >= 0;
+        free(source);
+        free(target);
+    }
+    free(library.root);
+    if (removed) *error = NULL;
+    return removed;
 }
 
 char *zist_flows_read(const Zist_FlowStore *store, const char *name)
