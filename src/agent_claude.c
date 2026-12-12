@@ -1,5 +1,7 @@
 #ifndef _WIN32
+#ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
+#endif
 #endif
 
 #include "agent_internal.h"

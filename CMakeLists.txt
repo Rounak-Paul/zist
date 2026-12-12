@@ -17,6 +17,39 @@ set(BUILD_TESTING OFF)
 set(LIBUV_BUILD_SHARED OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 add_subdirectory(vendors/causality EXCLUDE_FROM_ALL)
+
+# The pinned Causality GTK backend leaves its GtkPlug unmapped and allocated at
+# 1x1 pixels. Build a patched copy so the embedded page paints on Linux.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    get_target_property(_causality_sources causality SOURCES)
+    list(FIND _causality_sources "src/platform/webview_gtk.c" _gtk_index)
+    if(NOT _gtk_index EQUAL -1)
+        set(_gtk_original "${CMAKE_CURRENT_SOURCE_DIR}/vendors/causality/causality/src/platform/webview_gtk.c")
+        set(_gtk_patched "${CMAKE_CURRENT_BINARY_DIR}/webview_gtk.c")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_gtk_original}")
+        file(READ "${_gtk_original}" _gtk_code)
+        foreach(_old IN ITEMS
+            "    gtk_widget_show_all(n->plug);\n    gdk_display_sync(gdk_display_get_default());"
+            "    gtk_window_resize(GTK_WINDOW(n->plug), width, height);")
+            string(FIND "${_gtk_code}" "${_old}" _found)
+            if(_found EQUAL -1)
+                message(FATAL_ERROR "The pinned Causality GTK backend changed; review the Linux web view patch")
+            endif()
+        endforeach()
+        string(REPLACE "    gtk_widget_show_all(n->plug);\n    gdk_display_sync(gdk_display_get_default());"
+            "    gtk_widget_show_all(n->plug);\n    XMapWindow(display, plug_xid(n));\n    gdk_display_sync(gdk_display_get_default());"
+            _gtk_code "${_gtk_code}")
+        string(REPLACE "    gtk_window_resize(GTK_WINDOW(n->plug), width, height);"
+            "    gtk_window_resize(GTK_WINDOW(n->plug), width, height);\n    GtkAllocation allocation = {0, 0, width, height};\n    gtk_widget_size_allocate(n->plug, &allocation);\n    XMoveResizeWindow(n->display, plug_xid(n), 0, 0, (unsigned)pw, (unsigned)ph);"
+            _gtk_code "${_gtk_code}")
+        file(WRITE "${_gtk_patched}" "${_gtk_code}")
+        list(REMOVE_ITEM _causality_sources "src/platform/webview_gtk.c")
+        set_property(TARGET causality PROPERTY SOURCES "${_causality_sources}")
+        target_sources(causality PRIVATE "${_gtk_patched}")
+        target_include_directories(causality PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/vendors/causality/causality/src/platform")
+    endif()
+endif()
 add_subdirectory(vendors/libuv EXCLUDE_FROM_ALL)
 add_subdirectory(vendors/yyjson EXCLUDE_FROM_ALL)
 add_library(zist_md4c STATIC vendors/md4c/src/md4c.c vendors/md4c/src/entity.c)
@@ -78,6 +111,14 @@ set_target_properties(zist PROPERTIES
 target_include_directories(zist PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(zist SYSTEM PRIVATE vendors/stb)
 target_link_libraries(zist PRIVATE causality uv_a yyjson zist_md4c)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # C17 disables glibc's default extensions, including libuv's pthread types
+    # and the file mode constants used by the project and attachment code.
+    target_compile_definitions(zist PRIVATE _DEFAULT_SOURCE)
+    # Causality's optional GTK backend calls Xlib directly from its static archive.
+    find_package(X11 REQUIRED)
+    target_link_libraries(zist PRIVATE X11::X11)
+endif()
 if(WIN32)
     target_link_libraries(zist PRIVATE shell32)
 endif()
