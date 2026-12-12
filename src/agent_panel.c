@@ -290,7 +290,7 @@ static void test_connection(Ca_Button *button, void *context)
         if (zist_agent_interrupt(card->agent)) ca_set_text(card->status, "Stopping…");
         return;
     }
-    if (!card->ready || !zist_agent_send(card->agent, "Reply with exactly: Connection OK. Do not use tools.")) {
+    if (!card->ready || !zist_agent_send(card->agent, &(Zist_AgentInput){.text = "Reply with exactly: Connection OK. Do not use tools."})) {
         ca_set_text(card->status, "Could not start a test turn.");
         return;
     }

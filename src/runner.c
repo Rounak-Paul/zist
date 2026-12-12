@@ -37,6 +37,7 @@ struct Step {
     Zist_StepState state;
     char *value;
     char *prompt, *context;
+    bool sees_message;
     Text reply;
     Zist_AgentUsage usage;
     Session *session;
@@ -50,6 +51,7 @@ typedef struct {
 struct Zist_Runner {
     char *root, *flow;
     char *message;
+    Ca_DynArray attachments;
     Ca_DynArray observers;
     Ca_DynArray sessions;
     Step *steps;
@@ -133,6 +135,14 @@ static void clear_steps(Zist_Runner *runner)
     runner->step_count = 0;
 }
 
+/** Release a list of attachments and empty it. */
+static void clear_attachments(Ca_DynArray *attachments)
+{
+    Zist_Attachment *items = attachments->data;
+    for (size_t i = 0; i < attachments->count; ++i) zist_attachment_release(&items[i]);
+    ca_dyn_array_clear(attachments);
+}
+
 /** Find the step for a node key. */
 static Step *find_step(const Zist_Runner *runner, const char *key)
 {
@@ -179,7 +189,15 @@ static void send_prompt(Zist_Runner *runner, Step *step)
 {
     Session *session = step->session;
     if (!step->prompt || !session->connected) return;
-    if (!zist_agent_send(session->agent, step->prompt)) {
+    Zist_AgentImage images[ZIST_ATTACHMENT_COUNT_LIMIT];
+    size_t image_count = 0;
+    const Zist_Attachment *attachments = runner->attachments.data;
+    for (size_t i = 0; step->sees_message && i < runner->attachments.count && image_count < ZIST_ATTACHMENT_COUNT_LIMIT; ++i) {
+        if (attachments[i].kind != ZIST_ATTACHMENT_IMAGE) continue;
+        images[image_count++] = (Zist_AgentImage){.path = attachments[i].path, .media_type = attachments[i].media_type};
+    }
+    Zist_AgentInput input = {.text = step->prompt, .images = images, .image_count = image_count};
+    if (!zist_agent_send(session->agent, &input)) {
         settle(runner, step, ZIST_STEP_FAILED, "The agent did not accept the prompt.");
         return;
     }
@@ -306,6 +324,19 @@ static char *agent_context(const Zist_Runner *runner, const Step *step, bool *fa
     return context;
 }
 
+/**
+ * Report whether the value at a step's input carries the user's message, through Concat nodes only.
+ * @param depth Steps already walked; bounds the search should the graph contain a cycle.
+ */
+static bool carries_message(const Zist_Runner *runner, size_t source, size_t depth)
+{
+    if (source == SIZE_MAX || source >= runner->step_count || depth > runner->step_count) return false;
+    const Step *step = &runner->steps[source];
+    if (step->kind == ZIST_NODE_CHAT) return true;
+    return step->kind == ZIST_NODE_CONCAT && (carries_message(runner, step->inputs[0], depth + 1) ||
+                                               carries_message(runner, step->inputs[1], depth + 1));
+}
+
 /** Report whether two agent configurations would launch identical CLI sessions. */
 static bool same_config(const Zist_AgentConfig *a, const Zist_AgentConfig *b)
 {
@@ -354,6 +385,7 @@ static void start_agent(Zist_Runner *runner, Step *step)
     }
     snprintf(step->prompt, size, "%s%s", include_context ? step->context : "", prompt);
 
+    step->sees_message = carries_message(runner, step->inputs[ZIST_AGENT_PROMPT], 0);
     step->session = session;
     session->step = step;
     step->state = ZIST_STEP_RUNNING;
@@ -404,10 +436,10 @@ static void load_document(Zist_Runner *runner, Step *step)
     settle(runner, step, step->value ? ZIST_STEP_DONE : ZIST_STEP_FAILED, step->value ? NULL : "Out of memory.");
 }
 
-/** Resolve the Chat node to the user's message. */
+/** Resolve the Chat node to the user's message followed by its attachments. */
 static void resolve_chat(Zist_Runner *runner, Step *step)
 {
-    step->value = copy_text(runner->message);
+    step->value = zist_attachment_compose(runner->message, runner->attachments.data, runner->attachments.count);
     settle(runner, step, step->value ? ZIST_STEP_DONE : ZIST_STEP_FAILED, step->value ? NULL : "Out of memory.");
 }
 
@@ -527,6 +559,7 @@ Zist_Runner *zist_runner_create(void)
     if (!runner) return NULL;
     ca_dyn_array_init(&runner->observers, sizeof(Observer));
     ca_dyn_array_init(&runner->sessions, sizeof(Session *));
+    ca_dyn_array_init(&runner->attachments, sizeof(Zist_Attachment));
     return runner;
 }
 
@@ -594,29 +627,49 @@ bool zist_runner_move_flow(Zist_Runner *runner, const char *directory)
     return true;
 }
 
-bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const char *message, const char **error)
+bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const char *message,
+                       const Zist_Attachment *attachments, size_t attachment_count, const char **error)
 {
     *error = NULL;
     if (runner->busy) *error = "Wait for the current message to finish.";
     else if (!runner->root) *error = "Open a project first.";
     else if (!runner->flow) *error = "Choose a flow first.";
-    else if (!message || !*message) *error = "Write a message first.";
+    else if ((!message || !*message) && !attachment_count) *error = "Write a message first.";
+    else if (attachment_count > ZIST_ATTACHMENT_COUNT_LIMIT) *error = "Attach at most 10 files to a message.";
+    else if (attachment_count && !attachments) *error = "The attachments are missing.";
     else *error = validate(workflow);
     if (*error) return false;
 
     clear_steps(runner);
-    char *copy = copy_text(message);
-    if (!copy || !snapshot(runner, workflow)) {
-        free(copy);
+    Ca_DynArray copies;
+    ca_dyn_array_init(&copies, sizeof(Zist_Attachment));
+    bool copied = ca_dyn_array_reserve(&copies, attachment_count ? attachment_count : 1);
+    for (size_t i = 0; copied && i < attachment_count; ++i) {
+        Zist_Attachment copy;
+        copied = zist_attachment_copy(&copy, &attachments[i]);
+        if (copied && !ca_dyn_array_push(&copies, &copy)) {
+            zist_attachment_release(&copy);
+            copied = false;
+        }
+    }
+    char *text = copy_text(message ? message : "");
+    if (!text || !copied || !snapshot(runner, workflow)) {
+        free(text);
+        clear_attachments(&copies);
+        ca_dyn_array_destroy(&copies);
         clear_steps(runner);
         *error = "Out of memory.";
         return false;
     }
     free(runner->message);
-    runner->message = copy;
+    runner->message = text;
+    clear_attachments(&runner->attachments);
+    ca_dyn_array_swap(&runner->attachments, &copies);
+    ca_dyn_array_destroy(&copies);
     runner->busy = true;
     runner->stopping = false;
-    emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STARTED, .text = copy});
+    emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STARTED, .text = text, .attachments = runner->attachments.data,
+                                 .attachment_count = runner->attachments.count});
     advance(runner);
     return true;
 }
@@ -686,5 +739,7 @@ void zist_runner_destroy(Zist_Runner *runner)
     free(runner->root);
     free(runner->flow);
     free(runner->message);
+    clear_attachments(&runner->attachments);
+    ca_dyn_array_destroy(&runner->attachments);
     free(runner);
 }

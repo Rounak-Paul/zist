@@ -429,8 +429,7 @@ char *zist_project_image_uri(const Zist_Project *project, const char *path)
     return uri;
 }
 
-/** Validate UTF-8, rejecting invalid scalar values and incomplete sequences. */
-static bool valid_utf8(const char *text)
+bool zist_project_valid_utf8(const char *text)
 {
     const unsigned char *p = (const unsigned char *)text;
     while (*p) {
@@ -452,7 +451,7 @@ char *zist_project_read_file(const Zist_Project *project, const char *path, cons
 {
     bool truncated;
     char *text = read_text(project, path, ZIST_FILE_VIEW_LIMIT, &truncated, note);
-    if (text && !valid_utf8(text)) {
+    if (text && !zist_project_valid_utf8(text)) {
         free(text);
         *note = "This file is not UTF-8 text";
         return NULL;
@@ -710,7 +709,7 @@ char *zist_project_read_data(const Zist_Project *project, const char *path)
     bool truncated = false;
     const char *note;
     char *text = read_text(project, path, DATA_LIMIT, &truncated, &note);
-    if (text && (truncated || !valid_utf8(text))) {
+    if (text && (truncated || !zist_project_valid_utf8(text))) {
         free(text);
         text = NULL;
     }

@@ -99,6 +99,19 @@ typedef struct {
     bool usage_report;  /* Fetch the account usage report after connecting. */
 } Zist_AgentOptions;
 
+/** An image sent with a prompt: an absolute local path and its MIME type (image/png, jpeg, gif, or webp). */
+typedef struct {
+    const char *path;
+    const char *media_type;
+} Zist_AgentImage;
+
+/** One user turn: UTF-8 text with optional images. Borrowed for the duration of zist_agent_send. */
+typedef struct {
+    const char *text;
+    const Zist_AgentImage *images;
+    size_t image_count;
+} Zist_AgentInput;
+
 /** Return the provider's display name. */
 const char *zist_agent_provider_name(Zist_AgentProvider provider);
 
@@ -106,8 +119,8 @@ const char *zist_agent_provider_name(Zist_AgentProvider provider);
 Zist_Agent *zist_agent_open(const Zist_AgentDriver *driver, const char *executable,
                             const Zist_AgentOptions *options, Zist_AgentObserver observe, void *context);
 
-/** Place a UTF-8 prompt into the ready session. Returns false while another turn is active. */
-bool zist_agent_send(Zist_Agent *agent, const char *prompt);
+/** Place a user turn into the ready session. Returns false while another turn is active or the text is empty. */
+bool zist_agent_send(Zist_Agent *agent, const Zist_AgentInput *input);
 
 /** Interrupt the running turn without discarding the session ID. */
 bool zist_agent_interrupt(Zist_Agent *agent);

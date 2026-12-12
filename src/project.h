@@ -61,6 +61,9 @@ char *zist_project_image_uri(const Zist_Project *project, const char *path);
 bool zist_project_save_file(const Zist_Project *project, const char *path, const char *canonical,
                             const char *original, const char *content, const char **error);
 
+/** Validate NUL-terminated UTF-8, rejecting invalid scalar values and incomplete sequences. */
+bool zist_project_valid_utf8(const char *text);
+
 /** Check that name is a portable file or folder name without an extension requirement. */
 bool zist_project_valid_name(const char *name);
 

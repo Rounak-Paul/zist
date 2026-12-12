@@ -29,7 +29,17 @@ void zist_chat_set_flow(Zist_Chat *chat, const char *name);
 /** Return the chat page container. */
 Ca_Div *zist_chat_page(const Zist_Chat *chat);
 
-/** Send the composer's text through the workflow. */
+/**
+ * Add files to the composer's attachments, skipping ones already attached. An unreadable file or one past
+ * ZIST_ATTACHMENT_COUNT_LIMIT is reported in the composer.
+ * @param paths Absolute UTF-8 paths, borrowed for the call.
+ */
+void zist_chat_attach(Zist_Chat *chat, const char *const *paths, size_t count);
+
+/** Close the image viewer. Returns false when it was not open. */
+bool zist_chat_close_viewer(Zist_Chat *chat);
+
+/** Send the composer's text and attachments through the workflow. */
 void zist_chat_send(Zist_Chat *chat);
 
 /** Send on the next tick, after the focused input has processed the same key press. */
@@ -44,10 +54,19 @@ void zist_chat_clear(Zist_Chat *chat);
 /** Refresh the composer's summary after the workflow changed. */
 void zist_chat_workflow_changed(Zist_Chat *chat);
 
-/** Keep the transcript pinned to the newest output while following. */
-void zist_chat_tick(Zist_Chat *chat);
+/**
+ * Keep the transcript pinned to the newest output while following, and track the viewer's size.
+ * @return True while images are still decoding, so the caller keeps frames coming.
+ */
+bool zist_chat_tick(Zist_Chat *chat);
 
-/** Release the transcript. The runner must be destroyed first or outlive no further events. */
+/** Release the image textures and the file browser. Call before the Causality instance is destroyed. */
+void zist_chat_close(Zist_Chat *chat);
+
+/**
+ * Release the transcript, closing first if zist_chat_close was not called. The runner must be destroyed first or
+ * outlive no further events.
+ */
 void zist_chat_destroy(Zist_Chat *chat);
 
 extern const char zist_chat_css[];

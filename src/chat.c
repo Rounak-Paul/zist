@@ -1,9 +1,12 @@
 #include "chat.h"
+#include "image_cache.h"
 #include "markdown.h"
 #include "theme.h"
 
 #include <ca_components.h>
+#include <ca_file_browser.h>
 #include <ca_icons.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,10 +68,36 @@ const char zist_chat_css[] =
     ".zist-chat-chip { height: 22px; max-width: 280px; min-width: 0px; padding: 0px 7px; gap: 6px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; border-width: 0px; border-radius: 2px; background: var(--zist-accent-soft); color: var(--zist-accent); font-size: 11px; transition: background-color 120ms ease; }"
     ".zist-chat-chip:hover { background: var(--zist-accent-hover); }"
     ".zist-chat-flow { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; padding: 0px 6px; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
-    ".zist-chat-flow.error { color: var(--zist-warn); }";
+    ".zist-chat-flow.error { color: var(--zist-warn); }"
+    ".zist-chat-tray { width: 100%; gap: 6px; flex-wrap: wrap; }"
+    ".zist-chat-card { height: 40px; max-width: 240px; min-width: 0px; padding: 0px 4px 0px 0px; gap: 8px; align-items: center; flex-shrink: 1; overflow: hidden; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-raised); }"
+    ".zist-chat-thumb { width: 38px; height: 38px; flex-shrink: 0; padding: 0px; justify-content: center; align-items: center; overflow: hidden; border-width: 0px; border-radius: 0px; background: var(--zist-bg); }"
+    ".zist-chat-thumb-icon { color: var(--zist-dim); font-size: 16px; }"
+    ".zist-chat-card-text { min-width: 0px; flex-shrink: 1; gap: 1px; }"
+    ".zist-chat-card-name { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 11px; }"
+    ".zist-chat-card-size { color: var(--zist-faint); font-size: 10px; }"
+    ".zist-chat-card-remove { width: 20px; height: 20px; flex-shrink: 0; padding: 0px; justify-content: center; align-items: center; border-width: 0px; border-radius: 2px; background: transparent; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-chat-card-remove:hover { background: var(--zist-hover); color: var(--zist-text); }"
+    ".zist-chat-media { width: 100%; padding-left: 72px; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }"
+    ".zist-chat-photo { flex-shrink: 0; padding: 0px; justify-content: center; align-items: center; overflow: hidden; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
+    ".zist-chat-photo:hover { border-color: var(--zist-accent); }"
+    ".zist-chat-photo-wait { color: var(--zist-faint); font-size: 18px; }"
+    ".zist-chat-file { height: 28px; max-width: 280px; min-width: 0px; padding: 0px 10px; gap: 6px; align-items: center; flex-shrink: 1; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-raised); }"
+    ".zist-chat-file-icon { flex-shrink: 0; color: var(--zist-dim); font-size: 13px; }"
+    ".zist-chat-file-name { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; }"
+    ".zist-chat-file-size { flex-shrink: 0; color: var(--zist-faint); font-size: 10px; }"
+    ".zist-chat-viewer { z-index: 20; background: rgba(6, 9, 10, 0.94); }"
+    ".zist-chat-viewer-bar { width: 100%; height: 36px; flex-shrink: 0; padding: 0px 6px 0px 16px; gap: 10px; align-items: center; border-width: 0px; border-bottom-width: 1px; border-bottom-color: var(--zist-line); background: var(--zist-surface); }"
+    ".zist-chat-viewer-name { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
+    ".zist-chat-viewer-meta { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-chat-viewer-stage { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; padding: 0px; justify-content: center; align-items: center; border-width: 0px; border-radius: 0px; background: transparent; }"
+    ".zist-chat-viewer-note { color: var(--zist-muted); font-size: 12px; }";
 
 #define CHAT_LOG_ID "zist-chat-log"
-enum { APPROVAL_DETAIL_LIMIT = 600, FLOW_SUMMARY_LIMIT = 512 };
+enum {
+    APPROVAL_DETAIL_LIMIT = 600, FLOW_SUMMARY_LIMIT = 512,
+    PHOTO_WIDTH = 240, PHOTO_HEIGHT = 180, THUMB_SIZE = 38, VIEWER_BAR = 37, VIEWER_MARGIN = 24,
+};
 
 typedef enum { ITEM_AGENT, ITEM_NOTICE } ItemKind;
 typedef enum { APPROVAL_PENDING, APPROVAL_ALLOWED, APPROVAL_DENIED } ApprovalState;
@@ -97,8 +126,16 @@ struct Item {
     Zist_Markdown markdown;
 };
 
+/** An attachment shown in the composer tray or the transcript, with its chat for click handlers. */
+typedef struct {
+    Zist_Chat *chat;
+    Zist_Attachment file;
+} Media;
+
 typedef struct {
     char *message;
+    Media *media;
+    size_t media_count;
     Ca_DynArray items;
 } Turn;
 
@@ -112,8 +149,15 @@ struct Zist_Chat {
     Ca_Div *page, *log;
     Ca_TextInput *input;
     Ca_Label *flow;
-    Ca_Button *send, *reset;
+    Ca_Button *send, *reset, *attach;
+    Ca_Div *tray, *viewer;
     Ca_DynArray turns;
+    Media pending[ZIST_ATTACHMENT_COUNT_LIMIT];
+    size_t pending_count;
+    Zist_Attachment viewing;
+    float viewer_width, viewer_height;
+    Zist_ImageCache *images;
+    Ca_FileBrowser *browser;
     const char *status;
     bool follow, send_requested;
     float followed_y;
@@ -171,6 +215,8 @@ static void free_turns(Zist_Chat *chat)
         Item **items = turns[i]->items.data;
         for (size_t j = 0; j < turns[i]->items.count; ++j) free_item(items[j]);
         ca_dyn_array_destroy(&turns[i]->items);
+        for (size_t j = 0; j < turns[i]->media_count; ++j) zist_attachment_release(&turns[i]->media[j].file);
+        free(turns[i]->media);
         free(turns[i]->message);
         free(turns[i]);
     }
@@ -419,6 +465,174 @@ static void draw_empty_state(Zist_Chat *chat)
     ca_div_end();
 }
 
+/** Look up an image, reporting FAILED once the cache was released. */
+static Zist_ImageInfo media_image(const Zist_Chat *chat, const Zist_Attachment *file)
+{
+    if (!chat->images || !file->media_type) return (Zist_ImageInfo){.state = ZIST_IMAGE_FAILED};
+    return zist_image_cache_get(chat->images, file->path);
+}
+
+/** Scale an image's size to fit a box without enlarging it. */
+static void fit_image(const Zist_ImageInfo *info, float box_width, float box_height, float *width, float *height)
+{
+    float scale = fminf(1.0f, fminf(box_width / (float)info->width, box_height / (float)info->height));
+    *width = fmaxf(1.0f, floorf((float)info->width * scale));
+    *height = fmaxf(1.0f, floorf((float)info->height * scale));
+}
+
+/** Pick an icon for an attachment that is not shown as a picture. */
+static const char *media_icon(const Zist_Attachment *file)
+{
+    if (file->media_type) return CA_ICON_NF_COD_FILE_MEDIA;
+    return file->kind == ZIST_ATTACHMENT_TEXT ? CA_ICON_NF_COD_FILE_CODE : CA_ICON_NF_COD_FILE;
+}
+
+/** Show an attachment full size over the chat page. */
+static void open_viewer(Zist_Chat *chat, const Zist_Attachment *file)
+{
+    Zist_Attachment copy;
+    if (!zist_attachment_copy(&copy, file)) return;
+    zist_attachment_release(&chat->viewing);
+    chat->viewing = copy;
+    chat->viewer_width = chat->viewer_height = 0.0f;
+    ca_set_hidden(chat->viewer, false);
+    ca_div_invalidate(chat->viewer);
+}
+
+/** Open the viewer from a picture's button. */
+static void media_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Media *media = context;
+    open_viewer(media->chat, &media->file);
+}
+
+/** Close the viewer from its backdrop or close button. */
+static void viewer_close_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    zist_chat_close_viewer(context);
+}
+
+/** Drop an attachment from the composer tray. */
+static void remove_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Media *media = context;
+    Zist_Chat *chat = media->chat;
+    size_t index = (size_t)(media - chat->pending);
+    if (index >= chat->pending_count) return;
+    zist_attachment_release(&chat->pending[index].file);
+    memmove(&chat->pending[index], &chat->pending[index + 1], (chat->pending_count - index - 1) * sizeof(Media));
+    --chat->pending_count;
+    ca_set_hidden(chat->tray, chat->pending_count == 0);
+    ca_div_invalidate(chat->tray);
+}
+
+/** Draw the composer's attachments: a thumbnail or icon, name, size, and remove button each. */
+static void build_tray(Ca_Div *div, void *context)
+{
+    (void)div;
+    Zist_Chat *chat = context;
+    for (size_t i = 0; i < chat->pending_count; ++i) {
+        Media *media = &chat->pending[i];
+        ca_reconcile_key(media->file.path);
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-card"});
+        Zist_ImageInfo info = media_image(chat, &media->file);
+        if (info.state == ZIST_IMAGE_FAILED) {
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-thumb"});
+            ca_text(&(Ca_TextDesc){.text = media_icon(&media->file), .style = "zist-chat-thumb-icon"});
+            ca_div_end();
+        } else {
+            Ca_Button *thumb = ca_btn_begin(&(Ca_BtnDesc){.style = "zist-chat-thumb", .on_click = media_clicked,
+                                                          .click_data = media});
+            if (info.state == ZIST_IMAGE_READY) {
+                float scale = fmaxf((float)THUMB_SIZE / (float)info.width, (float)THUMB_SIZE / (float)info.height);
+                ca_image(&(Ca_ImageDesc){.image = info.image, .width = ceilf((float)info.width * scale),
+                                         .height = ceilf((float)info.height * scale)});
+            } else {
+                ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_FILE_MEDIA, .style = "zist-chat-thumb-icon"});
+            }
+            ca_btn_end();
+            if (thumb) ca_tooltip_for_widget(thumb, &(Ca_TooltipDesc){.text = "View"});
+        }
+        char size[32];
+        zist_attachment_format_size(media->file.size, size, sizeof(size));
+        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-card-text"});
+        ca_text(&(Ca_TextDesc){.text = media->file.name, .style = "zist-chat-card-name"});
+        ca_text(&(Ca_TextDesc){.text = size, .style = "zist-chat-card-size"});
+        ca_div_end();
+        Ca_Button *remove = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CLOSE, .style = "zist-chat-card-remove",
+                                                       .on_click = remove_clicked, .click_data = media});
+        ca_btn_end();
+        if (remove) ca_tooltip_for_widget(remove, &(Ca_TooltipDesc){.text = "Remove"});
+        ca_div_end();
+    }
+}
+
+/** Draw a turn's attachments above its message: pictures that open the viewer, then file chips. */
+static void draw_turn_media(Zist_Chat *chat, Turn *turn)
+{
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-media"});
+    for (size_t i = 0; i < turn->media_count; ++i) {
+        Media *media = &turn->media[i];
+        Zist_ImageInfo info = media_image(chat, &media->file);
+        if (info.state != ZIST_IMAGE_FAILED) {
+            float width = 160.0f, height = 120.0f;
+            if (info.state == ZIST_IMAGE_READY) fit_image(&info, PHOTO_WIDTH, PHOTO_HEIGHT, &width, &height);
+            Ca_Button *photo = ca_btn_begin(&(Ca_BtnDesc){.width = width + 2.0f, .height = height + 2.0f,
+                                                          .style = "zist-chat-photo", .on_click = media_clicked,
+                                                          .click_data = media});
+            if (info.state == ZIST_IMAGE_READY) ca_image(&(Ca_ImageDesc){.image = info.image, .width = width, .height = height});
+            else ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_FILE_MEDIA, .style = "zist-chat-photo-wait"});
+            ca_btn_end();
+            if (photo) ca_tooltip_for_widget(photo, &(Ca_TooltipDesc){.text = media->file.name});
+            continue;
+        }
+        char size[32];
+        zist_attachment_format_size(media->file.size, size, sizeof(size));
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-file"});
+        ca_text(&(Ca_TextDesc){.text = media_icon(&media->file), .style = "zist-chat-file-icon"});
+        ca_text(&(Ca_TextDesc){.text = media->file.name, .style = "zist-chat-file-name"});
+        ca_text(&(Ca_TextDesc){.text = size, .style = "zist-chat-file-size"});
+        ca_div_end();
+    }
+    ca_div_end();
+}
+
+/** Draw the viewer: a bar with the file's name, size, and close button over the picture fitted to the page. */
+static void build_viewer(Ca_Div *div, void *context)
+{
+    (void)div;
+    Zist_Chat *chat = context;
+    if (!chat->viewing.path) return;
+    Zist_ImageInfo info = media_image(chat, &chat->viewing);
+    char meta[96], size[32];
+    zist_attachment_format_size(chat->viewing.size, size, sizeof(size));
+    if (info.state == ZIST_IMAGE_READY) snprintf(meta, sizeof(meta), "%s · %d × %d", size, info.width, info.height);
+    else snprintf(meta, sizeof(meta), "%s", size);
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-viewer-bar"});
+    ca_text(&(Ca_TextDesc){.text = chat->viewing.name, .style = "zist-chat-viewer-name"});
+    ca_text(&(Ca_TextDesc){.text = meta, .style = "zist-chat-viewer-meta"});
+    Ca_Button *close = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CHROME_CLOSE, .style = "zist-button icon",
+                                                  .on_click = viewer_close_clicked, .click_data = chat});
+    ca_btn_end();
+    if (close) ca_tooltip_for_widget(close, &(Ca_TooltipDesc){.text = "Close (Esc)"});
+    ca_div_end();
+    ca_btn_begin(&(Ca_BtnDesc){.style = "zist-chat-viewer-stage", .on_click = viewer_close_clicked, .click_data = chat});
+    float box_width = chat->viewer_width - 2.0f * VIEWER_MARGIN;
+    float box_height = chat->viewer_height - VIEWER_BAR - 2.0f * VIEWER_MARGIN;
+    if (info.state == ZIST_IMAGE_READY && box_width >= 1.0f && box_height >= 1.0f) {
+        float width, height;
+        fit_image(&info, box_width, box_height, &width, &height);
+        ca_image(&(Ca_ImageDesc){.image = info.image, .width = width, .height = height});
+    } else {
+        ca_text(&(Ca_TextDesc){.text = info.state == ZIST_IMAGE_LOADING ? "Loading…" : "This image cannot be previewed.",
+                               .style = "zist-chat-viewer-note"});
+    }
+    ca_btn_end();
+}
+
 /** Draw the transcript, or the empty state before the first message. */
 static void build_log(Ca_Div *div, void *context)
 {
@@ -436,11 +650,14 @@ static void build_log(Ca_Div *div, void *context)
         snprintf(key, sizeof(key), "turn-%zu", i);
         ca_reconcile_key(key);
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-turn"});
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user-row"});
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user"});
-        ca_text(&(Ca_TextDesc){.text = turn->message, .wrap = true, .style = "zist-chat-user-text"});
-        ca_div_end();
-        ca_div_end();
+        if (turn->media_count) draw_turn_media(chat, turn);
+        if (*turn->message) {
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user-row"});
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user"});
+            ca_text(&(Ca_TextDesc){.text = turn->message, .wrap = true, .style = "zist-chat-user-text"});
+            ca_div_end();
+            ca_div_end();
+        }
         Item **items = turn->items.data;
         for (size_t j = 0; j < turn->items.count; ++j) {
             snprintf(key, sizeof(key), "item-%zu-%zu", i, j);
@@ -465,7 +682,15 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         if (turn) {
             ca_dyn_array_init(&turn->items, sizeof(Item *));
             turn->message = copy_text(event->text);
+            turn->media = event->attachment_count ? calloc(event->attachment_count, sizeof(Media)) : NULL;
+            for (size_t i = 0; turn->media && i < event->attachment_count; ++i) {
+                Media *media = &turn->media[turn->media_count];
+                media->chat = chat;
+                if (zist_attachment_copy(&media->file, &event->attachments[i])) ++turn->media_count;
+            }
             if (!turn->message || !ca_dyn_array_push(&chat->turns, &turn)) {
+                for (size_t i = 0; i < turn->media_count; ++i) zist_attachment_release(&turn->media[i].file);
+                free(turn->media);
                 free(turn->message);
                 free(turn);
             }
@@ -556,6 +781,36 @@ static void input_changed(Ca_TextInput *input, void *context)
     update_flow(chat);
 }
 
+/** Attach the files chosen in the file browser. */
+static void files_chosen(const char *const *paths, size_t count, void *context)
+{
+    zist_chat_attach(context, paths, count);
+}
+
+/** Open the file browser to pick attachments. */
+static void attach_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Chat *chat = context;
+    if (!chat->browser) chat->browser = ca_file_browser_create(ca_window_instance(chat->window));
+    if (!chat->browser || !ca_file_browser_show(chat->browser, &(Ca_FileBrowserDesc){
+            .mode = CA_FILE_BROWSER_OPEN_FILES, .title = "Attach files", .confirm_label = "Attach",
+            .multiple = true, .on_confirm = files_chosen, .user_data = chat})) {
+        chat->status = "The file browser could not be opened.";
+        update_flow(chat);
+    }
+}
+
+/** Redraw whatever shows an image that finished loading. */
+static void image_ready(const char *path, void *context)
+{
+    (void)path;
+    Zist_Chat *chat = context;
+    ca_div_invalidate(chat->log);
+    ca_div_invalidate(chat->tray);
+    if (chat->viewing.path) ca_div_invalidate(chat->viewer);
+}
+
 /** Open the flow switcher from the composer's flow chip. */
 static void flow_chip_clicked(Ca_Button *button, void *context)
 {
@@ -571,12 +826,15 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     if (!chat) return NULL;
     *chat = (Zist_Chat){.window = window, .runner = runner, .workflow = workflow, .callbacks = *callbacks};
     ca_dyn_array_init(&chat->turns, sizeof(Turn *));
+    chat->images = zist_image_cache_create(ca_window_instance(window));
     chat->page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat"});
     chat->log = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .id = CHAT_LOG_ID,
                                            .style = "zist-chat-log zist-scroll"});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-composer"});
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-box"});
+    chat->tray = ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-tray", .hidden = true});
+    ca_div_end();
     chat->input = ca_input(&(Ca_InputDesc){.multiline = true, .style = "zist-chat-input",
 #ifdef __APPLE__
         .placeholder = "Message the workflow…  ⌘↩ to send",
@@ -594,6 +852,10 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     ca_tooltip_for_widget(chat->flow_chip, &(Ca_TooltipDesc){.text = "Active flow. Click to switch (Ctrl+K)"});
 #endif
     chat->flow = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-chat-flow"});
+    chat->attach = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_MD_PAPERCLIP, .style = "zist-button icon",
+                                              .on_click = attach_clicked, .click_data = chat});
+    ca_btn_end();
+    ca_tooltip_for_widget(chat->attach, &(Ca_TooltipDesc){.text = "Attach files or drop them here"});
     chat->reset = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_ADD, .style = "zist-button icon disabled",
                                              .disabled = true, .on_click = reset_clicked, .click_data = chat});
     ca_btn_end();
@@ -604,9 +866,15 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     ca_div_end();
     ca_div_end();
     ca_div_end();
+    chat->viewer = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-viewer", .hidden = true});
+    ca_div_end();
     ca_div_end();
     if (!chat->page || !chat->log || !chat->input || !chat->flow || !chat->flow_chip || !chat->send || !chat->reset ||
-        !ca_div_set_builder(chat->log, build_log, chat) || !zist_runner_observe(runner, transcript_event, chat)) {
+        !chat->attach || !chat->tray || !chat->viewer || !chat->images ||
+        !ca_div_set_builder(chat->log, build_log, chat) || !ca_div_set_builder(chat->tray, build_tray, chat) ||
+        !ca_div_set_builder(chat->viewer, build_viewer, chat) ||
+        !zist_image_cache_observe(chat->images, image_ready, chat) ||
+        !zist_runner_observe(runner, transcript_event, chat)) {
         zist_chat_destroy(chat);
         return NULL;
     }
@@ -625,20 +893,64 @@ void zist_chat_send(Zist_Chat *chat)
     size_t start = strspn(text, " \t\r\n");
     size_t end = strlen(text);
     while (end > start && strchr(" \t\r\n", text[end - 1])) --end;
-    if (end == start || zist_runner_busy(chat->runner)) return;
+    if ((end == start && !chat->pending_count) || zist_runner_busy(chat->runner)) return;
     char *message = malloc(end - start + 1);
     if (!message) return;
     memcpy(message, text + start, end - start);
     message[end - start] = '\0';
+    Zist_Attachment files[ZIST_ATTACHMENT_COUNT_LIMIT];
+    for (size_t i = 0; i < chat->pending_count; ++i) files[i] = chat->pending[i].file;
     const char *error;
-    if (zist_runner_start(chat->runner, chat->workflow, message, &error)) {
+    if (zist_runner_start(chat->runner, chat->workflow, message, files, chat->pending_count, &error)) {
         chat->status = NULL;
         ca_set_text(chat->input, "");
+        for (size_t i = 0; i < chat->pending_count; ++i) zist_attachment_release(&chat->pending[i].file);
+        chat->pending_count = 0;
+        ca_set_hidden(chat->tray, true);
+        ca_div_invalidate(chat->tray);
     } else {
         chat->status = error;
     }
     free(message);
     update_flow(chat);
+}
+
+void zist_chat_attach(Zist_Chat *chat, const char *const *paths, size_t count)
+{
+    const char *status = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        bool duplicate = false;
+        for (size_t j = 0; j < chat->pending_count && !duplicate; ++j) {
+            duplicate = !strcmp(chat->pending[j].file.path, paths[i]);
+        }
+        if (duplicate) continue;
+        if (chat->pending_count == ZIST_ATTACHMENT_COUNT_LIMIT) {
+            status = "Attach at most 10 files to a message.";
+            break;
+        }
+        Media *media = &chat->pending[chat->pending_count];
+        const char *error;
+        if (!zist_attachment_open(&media->file, paths[i], &error)) {
+            status = error;
+            continue;
+        }
+        media->chat = chat;
+        ++chat->pending_count;
+        media_image(chat, &media->file);
+    }
+    chat->status = status;
+    update_flow(chat);
+    ca_set_hidden(chat->tray, chat->pending_count == 0);
+    ca_div_invalidate(chat->tray);
+}
+
+bool zist_chat_close_viewer(Zist_Chat *chat)
+{
+    if (!chat->viewing.path) return false;
+    zist_attachment_release(&chat->viewing);
+    ca_set_hidden(chat->viewer, true);
+    ca_div_invalidate(chat->viewer);
+    return true;
 }
 
 void zist_chat_request_send(Zist_Chat *chat)
@@ -653,7 +965,9 @@ void zist_chat_stop(Zist_Chat *chat)
 
 void zist_chat_clear(Zist_Chat *chat)
 {
+    zist_chat_close_viewer(chat);
     free_turns(chat);
+    if (chat->images) zist_image_cache_clear(chat->images);
     chat->status = NULL;
     chat->follow = false;
     ca_div_invalidate(chat->log);
@@ -682,27 +996,50 @@ void zist_chat_workflow_changed(Zist_Chat *chat)
     if (!chat->turns.count) ca_div_invalidate(chat->log);
 }
 
-void zist_chat_tick(Zist_Chat *chat)
+bool zist_chat_tick(Zist_Chat *chat)
 {
     if (chat->send_requested) {
         chat->send_requested = false;
         zist_chat_send(chat);
     }
-    if (!chat->follow) return;
+    if (chat->viewing.path) {
+        float width = ca_div_get_layout_width(chat->page), height = ca_div_get_layout_height(chat->page);
+        if (width != chat->viewer_width || height != chat->viewer_height) {
+            chat->viewer_width = width;
+            chat->viewer_height = height;
+            ca_div_set_absolute_rect(chat->viewer, 0.0f, 0.0f, width, height);
+            ca_div_invalidate(chat->viewer);
+        }
+    }
+    bool loading = chat->images && zist_image_cache_tick(chat->images);
+    if (!chat->follow) return loading;
     float y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
     if (chat->followed_y >= 0.0f && y < chat->followed_y - 1.0f) {
         chat->follow = false;
-        return;
+        return loading;
     }
     ca_scroll_to_bottom(chat->window, CHAT_LOG_ID);
     chat->followed_y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
+    return loading;
+}
+
+void zist_chat_close(Zist_Chat *chat)
+{
+    if (!chat) return;
+    ca_file_browser_destroy(chat->browser);
+    chat->browser = NULL;
+    zist_image_cache_destroy(chat->images);
+    chat->images = NULL;
 }
 
 void zist_chat_destroy(Zist_Chat *chat)
 {
     if (!chat) return;
+    zist_chat_close(chat);
     free_turns(chat);
     ca_dyn_array_destroy(&chat->turns);
+    for (size_t i = 0; i < chat->pending_count; ++i) zist_attachment_release(&chat->pending[i].file);
+    zist_attachment_release(&chat->viewing);
     free(chat->flow_name);
     free(chat);
 }

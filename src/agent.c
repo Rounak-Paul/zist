@@ -161,13 +161,50 @@ Zist_Agent *zist_agent_open(const Zist_AgentDriver *driver, const char *executab
     return agent;
 }
 
-bool zist_agent_send(Zist_Agent *agent, const char *prompt)
+Zist_AgentInput *zist_agent_input_copy(const Zist_AgentInput *input)
 {
-    if (!agent || !agent->ready || agent->busy || !prompt || !*prompt) return false;
+    Zist_AgentInput *copy = calloc(1, sizeof(*copy));
+    Zist_AgentImage *images = input->image_count ? calloc(input->image_count, sizeof(*images)) : NULL;
+    if (!copy || (input->image_count && !images)) {
+        free(copy);
+        free(images);
+        return NULL;
+    }
+    copy->text = zist_agent_copy(input->text);
+    copy->images = images;
+    copy->image_count = input->image_count;
+    bool complete = copy->text != NULL;
+    for (size_t i = 0; complete && i < input->image_count; ++i) {
+        images[i].path = zist_agent_copy(input->images[i].path);
+        images[i].media_type = zist_agent_copy(input->images[i].media_type);
+        complete = images[i].path && images[i].media_type;
+    }
+    if (complete) return copy;
+    zist_agent_input_free(copy);
+    return NULL;
+}
+
+void zist_agent_input_free(Zist_AgentInput *input)
+{
+    if (!input) return;
+    Zist_AgentImage *images = (Zist_AgentImage *)input->images;
+    for (size_t i = 0; i < input->image_count; ++i) {
+        free((char *)images[i].path);
+        free((char *)images[i].media_type);
+    }
+    free(images);
+    free((char *)input->text);
+    free(input);
+}
+
+bool zist_agent_send(Zist_Agent *agent, const Zist_AgentInput *input)
+{
+    if (!agent || !agent->ready || agent->busy || !input || !input->text || !*input->text ||
+        (input->image_count && !input->images)) return false;
     agent->busy = true;
     agent->streamed = false;
     agent->cancelled = false;
-    if (agent->driver->send(agent, prompt)) return true;
+    if (agent->driver->send(agent, input)) return true;
     agent->busy = false;
     return false;
 }

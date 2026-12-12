@@ -3,6 +3,7 @@
 #endif
 
 #include "agent_internal.h"
+#include "attachment.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -237,17 +238,29 @@ static bool refresh(Zist_Agent *agent)
 }
 
 /** Submit a user turn on the persistent Claude Code stream. */
-static bool send(Zist_Agent *agent, const char *prompt)
+static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
 {
     yyjson_mut_val *root;
     yyjson_mut_doc *doc = record("user", &root);
     if (!doc) return false;
     yyjson_mut_val *message = yyjson_mut_obj_add_obj(doc, root, "message");
     yyjson_mut_val *content = message ? yyjson_mut_obj_add_arr(doc, message, "content") : NULL;
-    yyjson_mut_val *text = content ? yyjson_mut_arr_add_obj(doc, content) : NULL;
+    bool complete = content != NULL;
+    for (size_t i = 0; complete && i < input->image_count; ++i) {
+        const char *error;
+        char *data = zist_attachment_base64(input->images[i].path, ZIST_ATTACHMENT_IMAGE_LIMIT, &error);
+        yyjson_mut_val *image = data ? yyjson_mut_arr_add_obj(doc, content) : NULL;
+        yyjson_mut_val *source = image ? yyjson_mut_obj_add_obj(doc, image, "source") : NULL;
+        complete = source && yyjson_mut_obj_add_str(doc, image, "type", "image") &&
+                   yyjson_mut_obj_add_str(doc, source, "type", "base64") &&
+                   yyjson_mut_obj_add_strcpy(doc, source, "media_type", input->images[i].media_type) &&
+                   yyjson_mut_obj_add_strcpy(doc, source, "data", data);
+        free(data);
+    }
+    yyjson_mut_val *text = complete ? yyjson_mut_arr_add_obj(doc, content) : NULL;
     if (!text || !yyjson_mut_obj_add_str(doc, message, "role", "user") ||
         !yyjson_mut_obj_add_str(doc, text, "type", "text") ||
-        !yyjson_mut_obj_add_str(doc, text, "text", prompt) ||
+        !yyjson_mut_obj_add_str(doc, text, "text", input->text) ||
         !yyjson_mut_obj_add_null(doc, root, "parent_tool_use_id") ||
         !yyjson_mut_obj_add_str(doc, root, "session_id", agent->session ? agent->session : "")) {
         yyjson_mut_doc_free(doc);

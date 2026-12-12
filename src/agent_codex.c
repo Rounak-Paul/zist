@@ -6,7 +6,7 @@
 
 typedef struct {
     char *turn;
-    char *prompt;
+    Zist_AgentInput *pending;
     Zist_AgentAccess access;
     bool isolated, thread_open, quota_pending;
     bool item_streamed, separate;
@@ -76,16 +76,22 @@ static bool refresh(Zist_Agent *agent)
     return state->quota_pending;
 }
 
-/** Submit a turn in an opened Codex thread. */
-static bool start_turn(Zist_Agent *agent, const char *prompt)
+/** Submit a turn in an opened Codex thread; images go first as local image inputs. */
+static bool start_turn(Zist_Agent *agent, const Zist_AgentInput *turn)
 {
     yyjson_mut_val *params;
     yyjson_mut_doc *doc = request("turn/start", TURN, &params);
     if (!doc) return false;
     yyjson_mut_val *input = yyjson_mut_obj_add_arr(doc, params, "input");
-    yyjson_mut_val *text = input ? yyjson_mut_arr_add_obj(doc, input) : NULL;
+    bool complete = input != NULL;
+    for (size_t i = 0; complete && i < turn->image_count; ++i) {
+        yyjson_mut_val *image = yyjson_mut_arr_add_obj(doc, input);
+        complete = image && yyjson_mut_obj_add_str(doc, image, "type", "localImage") &&
+                   yyjson_mut_obj_add_strcpy(doc, image, "path", turn->images[i].path);
+    }
+    yyjson_mut_val *text = complete ? yyjson_mut_arr_add_obj(doc, input) : NULL;
     if (!text || !yyjson_mut_obj_add_str(doc, text, "type", "text") ||
-        !yyjson_mut_obj_add_str(doc, text, "text", prompt) ||
+        !yyjson_mut_obj_add_str(doc, text, "text", turn->text) ||
         !yyjson_mut_obj_add_str(doc, params, "threadId", agent->session)) {
         yyjson_mut_doc_free(doc);
         return false;
@@ -94,12 +100,12 @@ static bool start_turn(Zist_Agent *agent, const char *prompt)
 }
 
 /** Open or resume a Codex thread on demand, then submit the queued prompt. */
-static bool send(Zist_Agent *agent, const char *prompt)
+static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
 {
     CodexState *state = agent->driver_state;
     free(state->turn);
     state->turn = NULL;
-    if (state->thread_open) return start_turn(agent, prompt);
+    if (state->thread_open) return start_turn(agent, input);
     yyjson_mut_val *params;
     yyjson_mut_doc *doc = request(agent->session ? "thread/resume" : "thread/start", THREAD, &params);
     if (!doc) return false;
@@ -113,11 +119,12 @@ static bool send(Zist_Agent *agent, const char *prompt)
         yyjson_mut_doc_free(doc);
         return false;
     }
-    state->prompt = zist_agent_copy(prompt);
-    if (state->prompt && zist_agent_write(agent, doc)) return true;
-    if (!state->prompt) yyjson_mut_doc_free(doc);
-    free(state->prompt);
-    state->prompt = NULL;
+    zist_agent_input_free(state->pending);
+    state->pending = zist_agent_input_copy(input);
+    if (state->pending && zist_agent_write(agent, doc)) return true;
+    if (!state->pending) yyjson_mut_doc_free(doc);
+    zist_agent_input_free(state->pending);
+    state->pending = NULL;
     return false;
 }
 
@@ -381,19 +388,19 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
         if (result) emit_quota_snapshot(agent, result);
         break;
     case THREAD: {
-        char *prompt = state->prompt;
-        state->prompt = NULL;
+        Zist_AgentInput *pending = state->pending;
+        state->pending = NULL;
         const char *session = zist_json_str(yyjson_obj_get(result, "thread"), "id");
         if (!zist_agent_set_session(agent, session)) {
             zist_agent_finish(agent, false, detail ? detail : "Could not open Codex thread.");
-            free(prompt);
+            zist_agent_input_free(pending);
             break;
         }
         state->thread_open = true;
-        if (agent->cancelled || !start_turn(agent, prompt)) {
+        if (agent->cancelled || !pending || !start_turn(agent, pending)) {
             zist_agent_finish(agent, false, agent->cancelled ? "Cancelled" : "Could not start Codex turn.");
         }
-        free(prompt);
+        zist_agent_input_free(pending);
         break;
     }
     case TURN:
@@ -414,7 +421,7 @@ static void dispose(Zist_Agent *agent)
     CodexState *state = agent->driver_state;
     if (!state) return;
     free(state->turn);
-    free(state->prompt);
+    zist_agent_input_free(state->pending);
     free(state);
 }
 

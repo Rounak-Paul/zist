@@ -4,7 +4,8 @@ project(zist LANGUAGES C CXX)
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/causality/vendors/glfw/CMakeLists.txt" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/libuv/CMakeLists.txt" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/yyjson/CMakeLists.txt" OR
-   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/md4c/src/md4c.c")
+   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/md4c/src/md4c.c" OR
+   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/stb/stb_image.h")
     message(FATAL_ERROR "Initialize dependencies with git submodule update --init --recursive")
 endif()
 
@@ -51,6 +52,7 @@ add_executable(zist
     src/agent_codex.c
     src/agent_discovery.c
     src/agent_panel.c
+    src/attachment.c
     src/cli_process.c
     src/editor.c
     src/graph_inspector.c
@@ -63,6 +65,7 @@ add_executable(zist
     src/theme.c
     src/runner.c
     src/chat.c
+    src/image_cache.c
     src/flow.c
     src/workflow.c
 )
@@ -73,6 +76,7 @@ set_target_properties(zist PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_SOURCE_DIR}/bin$<0:>"
 )
 target_include_directories(zist PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(zist SYSTEM PRIVATE vendors/stb)
 target_link_libraries(zist PRIVATE causality uv_a yyjson zist_md4c)
 if(WIN32)
     target_link_libraries(zist PRIVATE shell32)

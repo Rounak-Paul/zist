@@ -14,7 +14,7 @@ typedef struct Zist_Approval {
 struct Zist_AgentDriver {
     bool (*start)(Zist_Agent *, const char *, const Zist_AgentOptions *);
     void (*receive)(Zist_Agent *, yyjson_val *);
-    bool (*send)(Zist_Agent *, const char *);
+    bool (*send)(Zist_Agent *, const Zist_AgentInput *);
     bool (*interrupt)(Zist_Agent *);
     bool (*approve)(Zist_Agent *, yyjson_val *, bool);
     bool (*refresh)(Zist_Agent *);
@@ -39,6 +39,12 @@ extern const Zist_AgentDriver zist_claude_driver;
 /** Receive a CLI stdout record or process exit; passed to the shared transport. */
 void zist_agent_receive_line(const char *line, void *context);
 void zist_agent_process_ended(int status, void *context);
+
+/** Deep-copy a user turn for a driver that must send it later, or NULL on allocation failure. */
+Zist_AgentInput *zist_agent_input_copy(const Zist_AgentInput *input);
+
+/** Release a copy made by zist_agent_input_copy; NULL is ignored. */
+void zist_agent_input_free(Zist_AgentInput *input);
 
 /** Queue a JSON request. Takes ownership of the document, including on failure. */
 bool zist_agent_write(Zist_Agent *agent, yyjson_mut_doc *doc);

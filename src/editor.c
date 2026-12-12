@@ -609,11 +609,23 @@ static void editor_key(const Ca_Event *event, void *context)
     if (page < 0) {
         zist_file_workspace_key(editor->files, event);
     } else if (page == PAGE_CHAT) {
-        if (key == CA_KEY_ESCAPE && !event->key.mods) zist_chat_stop(editor->chat);
+        if (key == CA_KEY_ESCAPE && !event->key.mods && !zist_chat_close_viewer(editor->chat)) zist_chat_stop(editor->chat);
     } else if (!event->key.mods && ca_node_graph_hovered(&editor->graph)) {
         if (key == CA_KEY_DELETE || key == CA_KEY_BACKSPACE) remove_selected(NULL, editor);
         else if (key == CA_KEY_F && editor->workflow.nodes.count) fit_clicked(NULL, editor);
     }
+}
+
+/** Attach files dropped on the window to the chat message and show the chat. */
+static void files_dropped(Ca_Window *window, const char *const *paths, int count, float x, float y, void *context)
+{
+    (void)window;
+    (void)x;
+    (void)y;
+    Zist_Editor *editor = context;
+    if (editor->closing || count <= 0) return;
+    zist_file_workspace_show_page(editor->files, PAGE_CHAT);
+    zist_chat_attach(editor->chat, paths, (size_t)count);
 }
 
 /** Close the workspace tab of a Library document that was moved to the trash. */
@@ -940,6 +952,7 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     ca_event_set_handler(instance, CA_EVENT_KEY, editor_key, editor);
     ca_event_set_handler(instance, CA_EVENT_WINDOW_CLOSE, editor_window_closed, editor);
     ca_effect(instance, resize_canvas, editor);
+    ca_instance_set_file_drop_handler(instance, files_dropped, editor);
     return editor;
 }
 
@@ -948,10 +961,12 @@ void zist_editor_tick(Zist_Editor *editor)
     zist_file_workspace_tick(editor->files);
     resize_canvas(editor);
     bool pending = zist_runner_tick(editor->runner);
-    zist_chat_tick(editor->chat);
+    bool loading = zist_chat_tick(editor->chat);
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
     if (zist_runner_busy(editor->runner)) {
         ca_div_invalidate(editor->canvas);
+        ca_instance_request_frame_after(editor->instance, 1.0 / 30.0);
+    } else if (loading) {
         ca_instance_request_frame_after(editor->instance, 1.0 / 30.0);
     } else if (pending) {
         ca_instance_request_frame_after(editor->instance, 0.5);
@@ -962,6 +977,8 @@ void zist_editor_close(Zist_Editor *editor)
 {
     if (editor) {
         editor->closing = true;
+        ca_instance_set_file_drop_handler(editor->instance, NULL, NULL);
+        zist_chat_close(editor->chat);
         save_workflow(editor);
         zist_navigation_close_picker(editor->navigation);
     }

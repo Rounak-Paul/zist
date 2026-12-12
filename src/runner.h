@@ -1,11 +1,12 @@
 #pragma once
 
+#include "attachment.h"
 #include "workflow.h"
 
 typedef struct Zist_Runner Zist_Runner;
 
 typedef enum {
-    ZIST_RUN_STARTED,        /* text: the user's message. */
+    ZIST_RUN_STARTED,        /* text: the user's message, attachments. */
     ZIST_RUN_STEP_STARTED,   /* node, title, provider. */
     ZIST_RUN_STEP_TEXT,      /* node, text: streamed reply delta. */
     ZIST_RUN_STEP_ACTIVITY,  /* node, id, text: tool or item kind, detail, success: completed. */
@@ -32,6 +33,8 @@ typedef struct {
     Zist_AgentProvider provider;
     bool success;
     Zist_AgentUsage usage;
+    const Zist_Attachment *attachments;
+    size_t attachment_count;
 } Zist_RunEvent;
 
 /** Receive a run event on the UI thread. Observers must not destroy the runner from the callback. */
@@ -53,10 +56,14 @@ bool zist_runner_set_flow(Zist_Runner *runner, const char *directory);
 bool zist_runner_move_flow(Zist_Runner *runner, const char *directory);
 
 /**
- * Send a chat message through a snapshot of the workflow.
- * @param error Receives a static reason when the run cannot start.
+ * Send a chat message and its attachments through a snapshot of the workflow. Text attachments are inlined into the
+ * Chat node's output; images are also sent natively to every agent whose Prompt carries the Chat message.
+ * @param message     UTF-8 text; may be empty when there are attachments.
+ * @param attachments Copied; at most ZIST_ATTACHMENT_COUNT_LIMIT.
+ * @param error       Receives a static reason when the run cannot start.
  */
-bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const char *message, const char **error);
+bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const char *message,
+                       const Zist_Attachment *attachments, size_t attachment_count, const char **error);
 
 /** Interrupt running agents and skip steps that have not started. */
 void zist_runner_stop(Zist_Runner *runner);
