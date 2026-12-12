@@ -1,6 +1,7 @@
 [submodule "vendors/causality"]
 	path = vendors/causality
 	url = https://github.com/Rounak-Paul/causality.git
+	branch = main
 [submodule "vendors/libuv"]
 	path = vendors/libuv
 	url = https://github.com/libuv/libuv.git
@@ -13,3 +14,4 @@
 [submodule "vendors/stb"]
 	path = vendors/stb
 	url = https://github.com/Rounak-Paul/stb.git
+	branch = master
