@@ -32,6 +32,7 @@ typedef struct {
 typedef struct {
     Zist_AgentProvider provider;
     Zist_AgentAccess access;
+    bool auto_approve;  /* Allow the agent's edit and command requests without asking in the chat. */
     char model[ZIST_MODEL_SIZE];
 } Zist_AgentConfig;
 

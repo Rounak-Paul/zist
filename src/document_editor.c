@@ -2,6 +2,7 @@
 #include "project.h"
 
 #include <ca_webview.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <yyjson.h>
@@ -132,6 +133,17 @@ bool zist_document_editor_mount(Zist_DocumentEditor *editor)
 bool zist_document_editor_ready(const Zist_DocumentEditor *editor)
 {
     return editor->ready;
+}
+
+void zist_document_editor_set_style(Zist_DocumentEditor *editor, int width, int font, int line_percent)
+{
+    if (!editor->view || !editor->ready) return;
+    char script[320];
+    snprintf(script, sizeof(script),
+             "{const s=document.documentElement.style;s.setProperty('--zist-doc-width','%dpx');"
+             "s.setProperty('--zist-doc-size','%dpx');s.setProperty('--zist-doc-line','%.2f');}",
+             width, font, (double)line_percent / 100.0);
+    ca_webview_eval(editor->view, script, NULL, NULL);
 }
 
 bool zist_document_editor_open(Zist_DocumentEditor *editor, uint32_t id, const char *filename,

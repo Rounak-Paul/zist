@@ -1087,6 +1087,14 @@ Zist_Navigation *zist_navigation_create(Ca_Instance *instance, Zist_Dialogs *dia
     return navigation;
 }
 
+/** Open the settings page from the rail's gear. */
+static void settings_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Navigation *navigation = context;
+    if (navigation->callbacks.show_settings) navigation->callbacks.show_settings(navigation->callbacks.context);
+}
+
 void zist_navigation_mount_rail(Zist_Navigation *navigation)
 {
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-rail"});
@@ -1101,6 +1109,14 @@ void zist_navigation_mount_rail(Zist_Navigation *navigation)
     }
     ca_div_begin(&(Ca_DivDesc){.style = "zist-rail-spacer"});
     ca_div_end();
+    Ca_Button *settings = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_SETTINGS_GEAR,
+        .style = "zist-rail-tab", .on_click = settings_clicked, .click_data = navigation});
+    ca_btn_end();
+#ifdef __APPLE__
+    ca_tooltip_for_widget(settings, &(Ca_TooltipDesc){.text = "Settings (⌘,)"});
+#else
+    ca_tooltip_for_widget(settings, &(Ca_TooltipDesc){.text = "Settings (Ctrl+,)"});
+#endif
     navigation->collapse = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_LAYOUT_SIDEBAR_LEFT,
         .style = "zist-rail-tab", .on_click = toggle_pane, .click_data = navigation});
     ca_btn_end();

@@ -1,8 +1,8 @@
-:root { color-scheme: dark; --line-number-columns: 5ch; background: #0f1416; color: #d3ddd9; font: 15px / 1.55 system-ui, sans-serif; }
+:root { color-scheme: dark; --line-number-columns: 5ch; background: #0f1416; color: #d3ddd9; font: var(--zist-doc-size, 15px) / var(--zist-doc-line, 1.55) system-ui, sans-serif; }
 body, main, .cm-editor { margin: 0; height: 100vh; }
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-scroller { font-family: inherit; line-height: inherit; overflow: auto; scrollbar-width: thin; scrollbar-color: #263034 transparent; }
-.cm-editor .cm-content { box-sizing: border-box; width: 100%; max-width: 780px; margin: 0 auto; padding: 28px clamp(16px, 5vw, 48px) 24vh; min-height: 100%; caret-color: #8fd8b5; }
+.cm-editor .cm-content { box-sizing: border-box; width: 100%; max-width: var(--zist-doc-width, 780px); margin: 0 auto; padding: 28px clamp(16px, 5vw, 48px) 24vh; min-height: 100%; caret-color: #8fd8b5; }
 .cm-editor .cm-line { padding: 0; }
 .cm-editor .cm-selectionBackground, .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: #23413a; }
 .cm-editor .cm-cursor { border-left-color: #8fd8b5; }

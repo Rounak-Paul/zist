@@ -10,6 +10,7 @@ typedef struct {
     Zist_AgentAccess access;
     bool isolated, thread_open, quota_pending;
     bool item_streamed, separate;
+    bool thinking_seen, thinking_break, reasoning_streamed;
 } CodexState;
 
 static const char *const sandbox_modes[ZIST_ACCESS_COUNT] = {
@@ -105,6 +106,7 @@ static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
     CodexState *state = agent->driver_state;
     free(state->turn);
     state->turn = NULL;
+    state->thinking_seen = state->thinking_break = state->reasoning_streamed = false;
     if (state->thread_open) return start_turn(agent, input);
     yyjson_mut_val *params;
     yyjson_mut_doc *doc = request(agent->session ? "thread/resume" : "thread/start", THREAD, &params);
@@ -258,14 +260,107 @@ static void emit_message_text(Zist_Agent *agent, CodexState *state, const char *
 static const char *activity_label(const char *type)
 {
     static const char *const labels[][2] = {
-        {"commandExecution", "Running"}, {"fileChange", "Editing"}, {"mcpToolCall", "Tool"},
-        {"webSearch", "Searching"}, {"reasoning", "Thinking"}, {"imageView", "Viewing image"},
+        {"commandExecution", "Command"}, {"fileChange", "Edit files"}, {"mcpToolCall", "Tool"},
+        {"webSearch", "Web search"}, {"imageView", "View image"},
     };
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
         if (!strcmp(type, labels[i][0])) return labels[i][1];
     }
     return type;
 }
+
+/** Append text to an owned, growing buffer; a NULL buffer on failure. */
+static void buffer_add(char **buffer, size_t *length, const char *text)
+{
+    if (!*buffer && *length == SIZE_MAX) return;
+    size_t size = strlen(text);
+    char *grown = realloc(*buffer, *length + size + 1);
+    if (!grown) {
+        free(*buffer);
+        *buffer = NULL;
+        *length = SIZE_MAX;
+        return;
+    }
+    memcpy(grown + *length, text, size + 1);
+    *buffer = grown;
+    *length += size;
+}
+
+/** Summarize a file change item's paths, or gather its diffs as the output. */
+static char *file_changes(yyjson_val *item, bool diffs)
+{
+    char *text = NULL;
+    size_t length = 0, index, count;
+    yyjson_val *change;
+    yyjson_arr_foreach(yyjson_obj_get(item, "changes"), index, count, change) {
+        const char *path = zist_json_str(change, "path");
+        const char *diff = zist_json_str(change, "diff");
+        if (!diffs) {
+            if (path) {
+                if (length) buffer_add(&text, &length, ", ");
+                buffer_add(&text, &length, path);
+            }
+        } else if (diff && *diff) {
+            if (length) buffer_add(&text, &length, "\n");
+            if (path) {
+                buffer_add(&text, &length, path);
+                buffer_add(&text, &length, "\n");
+            }
+            buffer_add(&text, &length, diff);
+        }
+    }
+    return text;
+}
+
+/** Publish a started or finished item as tool activity, with what it ran and, once done, what it printed. */
+static void emit_item_activity(Zist_Agent *agent, yyjson_val *item, const char *type, bool completed)
+{
+    const char *name = activity_label(type);
+    char label[160];
+    char *summary = NULL, *output = NULL;
+    const char *detail = NULL;
+    bool error = false;
+    const char *status = zist_json_str(item, "status");
+    if (!strcmp(type, "commandExecution")) {
+        detail = zist_json_str(item, "command");
+        output = zist_agent_copy(zist_json_str(item, "aggregatedOutput"));
+        yyjson_val *code = yyjson_obj_get(item, "exitCode");
+        error = (yyjson_is_int(code) && yyjson_get_int(code) != 0) || (status && !strcmp(status, "failed"));
+    } else if (!strcmp(type, "fileChange")) {
+        summary = file_changes(item, false);
+        detail = summary;
+        if (completed) output = file_changes(item, true);
+        error = status && !strcmp(status, "failed");
+    } else if (!strcmp(type, "mcpToolCall")) {
+        const char *server = zist_json_str(item, "server"), *tool = zist_json_str(item, "tool");
+        if (tool) {
+            snprintf(label, sizeof(label), "%s%s%s", server ? server : "", server ? ":" : "", tool);
+            name = label;
+        }
+        error = status && !strcmp(status, "failed");
+    } else if (!strcmp(type, "webSearch")) {
+        detail = zist_json_str(item, "query");
+    } else if (!strcmp(type, "imageView")) {
+        detail = zist_json_str(item, "path");
+    }
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY, .id = zist_json_str(item, "id"),
+        .text = name, .detail = completed ? (output && *output ? output : NULL) : detail,
+        .success = completed, .error = completed && error});
+    free(summary);
+    free(output);
+}
+
+/** Publish a reasoning delta, separating it from an earlier reasoning block. */
+static void emit_thinking(Zist_Agent *agent, CodexState *state, const char *text)
+{
+    if (state->thinking_break) {
+        state->thinking_break = false;
+        if (state->thinking_seen) zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = "\n\n"});
+    }
+    state->thinking_seen = state->reasoning_streamed = true;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = text});
+}
+
 /** Dispatch one app-server notification or server-initiated request. */
 static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *method)
 {
@@ -314,6 +409,11 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
             emit_message_text(agent, state, text);
             state->item_streamed = true;
         }
+    } else if (!strcmp(method, "item/reasoning/summaryTextDelta") || !strcmp(method, "item/reasoning/textDelta")) {
+        const char *text = zist_json_str(params, "delta");
+        if (text && *text) emit_thinking(agent, state, text);
+    } else if (!strcmp(method, "item/reasoning/summaryPartAdded")) {
+        state->thinking_break = true;
     } else if (!strcmp(method, "turn/completed")) {
         yyjson_val *turn = yyjson_obj_get(params, "turn");
         const char *id = zist_json_str(turn, "id");
@@ -333,10 +433,23 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
             } else if (!state->item_streamed && text && *text) {
                 emit_message_text(agent, state, text);
             }
+        } else if (!strcmp(type, "reasoning")) {
+            if (!strcmp(method, "item/started")) {
+                state->reasoning_streamed = false;
+                state->thinking_break = true;
+            } else if (!state->reasoning_streamed) {
+                size_t index, count;
+                yyjson_val *part;
+                yyjson_arr_foreach(yyjson_obj_get(item, "summary"), index, count, part) {
+                    const char *text = yyjson_get_str(part);
+                    if (text && *text) {
+                        state->thinking_break = true;
+                        emit_thinking(agent, state, text);
+                    }
+                }
+            }
         } else if (strcmp(type, "userMessage")) {
-            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY,
-                .id = zist_json_str(item, "id"), .text = activity_label(type), .detail = zist_json_str(item, "command"),
-                .success = !strcmp(method, "item/completed")});
+            emit_item_activity(agent, item, type, !strcmp(method, "item/completed"));
         }
     }
 }
@@ -386,6 +499,8 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
     case QUOTAS:
         state->quota_pending = false;
         if (result) emit_quota_snapshot(agent, result);
+        else zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT,
+            .text = detail ? detail : "Plan limits are unavailable."});
         break;
     case THREAD: {
         Zist_AgentInput *pending = state->pending;

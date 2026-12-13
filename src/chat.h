@@ -2,6 +2,7 @@
 
 #include "markdown.h"
 #include "runner.h"
+#include "settings.h"
 
 #include <causality.h>
 
@@ -19,9 +20,13 @@ typedef struct {
 /**
  * Mount the chat page in the current UI parent and observe the runner.
  * @param workflow Workflow sent with each message; borrowed for the chat's lifetime.
+ * @param settings Preferences for how replies are drawn; borrowed for the chat's lifetime.
  */
 Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Workflow *workflow,
-                           const Zist_ChatCallbacks *callbacks);
+                           const Zist_Settings *settings, const Zist_ChatCallbacks *callbacks);
+
+/** Redraw the transcript after the settings changed. */
+void zist_chat_settings_changed(Zist_Chat *chat);
 
 /** Show the active flow's name in the composer and empty state. */
 void zist_chat_set_flow(Zist_Chat *chat, const char *name);

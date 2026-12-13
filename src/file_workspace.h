@@ -12,6 +12,7 @@ enum { ZIST_WORKSPACE_PAGE_LIMIT = 4, ZIST_WORKSPACE_TITLE_LIMIT = 192 };
 typedef struct {
     const char *label;
     Ca_Div *div;
+    bool transient;  /* Has a tab, with a close button, only while it is shown; closing returns to the last page. */
 } Zist_WorkspacePage;
 
 /** Offer a file to the workflow. Root and path are borrowed; return whether it was accepted. */
@@ -37,6 +38,9 @@ int zist_file_workspace_page(const Zist_FileWorkspace *workspace);
 
 /** Bring a pinned page into view. */
 void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index);
+
+/** Set the Markdown editor's text width, size, and line height (percent of the size) and apply them to open documents. */
+void zist_file_workspace_set_style(Zist_FileWorkspace *workspace, int width, int font, int line_percent);
 
 /** Dispatch central file keyboard shortcuts. */
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event);

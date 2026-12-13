@@ -1,6 +1,7 @@
 #include "chat.h"
 #include "image_cache.h"
 #include "markdown.h"
+#include "settings.h"
 #include "theme.h"
 
 #include <ca_components.h>
@@ -10,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <uv.h>
 
 const char zist_chat_css[] =
     ".zist-chat { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
@@ -36,6 +38,32 @@ const char zist_chat_css[] =
     ".zist-chat-activity { width: 100%; padding: 4px 10px; gap: 8px; align-items: start; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-accent-soft); background: var(--zist-surface); }"
     ".zist-chat-activity-icon { flex-shrink: 0; color: var(--zist-accent); font-size: 12px; }"
     ".zist-chat-activity-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-seg { width: 100%; }"
+    ".zist-chat-think { width: 100%; gap: 4px; }"
+    ".zist-chat-think-head { height: 22px; padding: 0px 6px 0px 0px; gap: 6px; align-items: center; justify-content: start; border-width: 0px; border-radius: 2px; background: transparent; color: var(--zist-muted); }"
+    ".zist-chat-think-head:hover { color: var(--zist-dim); }"
+    ".zist-chat-think-icon { flex-shrink: 0; color: var(--zist-faint); font-size: 12px; }"
+    ".zist-chat-think-label { flex-shrink: 0; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-chat-think-label.live { color: var(--zist-accent); }"
+    ".zist-chat-think-body { width: 100%; padding: 2px 0px 2px 12px; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-line); }"
+    ".zist-chat-think-text { width: 100%; color: var(--zist-muted); font-size: 13px; font-style: italic; }"
+    ".zist-chat-tool { width: 100%; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
+    ".zist-chat-tool-head { width: 100%; height: 26px; padding: 0px 8px; gap: 8px; align-items: center; justify-content: start; border-width: 0px; border-radius: 0px; background: transparent; transition: background-color 100ms ease; }"
+    ".zist-chat-tool-head:hover { background: var(--zist-hover); }"
+    ".zist-chat-tool-icon { width: 14px; flex-shrink: 0; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-tool-name { flex-shrink: 0; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
+    ".zist-chat-tool-detail { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-chat-tool-status { flex-shrink: 0; color: var(--zist-accent); font-size: 12px; }"
+    ".zist-chat-tool-status.running { color: var(--zist-warn); }"
+    ".zist-chat-tool-status.failed { color: var(--zist-danger); }"
+    ".zist-chat-tool-more { width: 100%; padding: 6px 10px 8px 10px; gap: 6px; border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); }"
+    ".zist-chat-tool-label { color: var(--zist-faint); font-size: 10px; letter-spacing: 1px; }"
+    ".zist-chat-tool-code { width: 100%; padding: 6px 8px; border-radius: 2px; background: var(--zist-bg); color: var(--zist-dim); font-size: 12px; }"
+    ".zist-chat-decided { width: 100%; height: 22px; gap: 6px; align-items: center; }"
+    ".zist-chat-decided-icon { flex-shrink: 0; color: var(--zist-accent); font-size: 12px; }"
+    ".zist-chat-decided-icon.denied { color: var(--zist-danger); }"
+    ".zist-chat-decided-icon.closed { color: var(--zist-faint); }"
+    ".zist-chat-decided-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 12px; }"
     ".zist-chat-callout { width: 100%; padding: 6px 10px; gap: 8px; align-items: start; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-danger); background: var(--zist-danger-soft); }"
     ".zist-chat-callout-icon { flex-shrink: 0; color: var(--zist-danger); font-size: 13px; }"
     ".zist-chat-callout-text { flex-grow: 1; min-width: 0px; flex-shrink: 1; color: #f0b7bd; font-size: 12px; }"
@@ -95,35 +123,43 @@ const char zist_chat_css[] =
 
 #define CHAT_LOG_ID "zist-chat-log"
 enum {
-    APPROVAL_DETAIL_LIMIT = 600, FLOW_SUMMARY_LIMIT = 512,
+    APPROVAL_DETAIL_LIMIT = 600, FLOW_SUMMARY_LIMIT = 512, TOOL_INPUT_LIMIT = 1500, TOOL_OUTPUT_LIMIT = 4000,
     PHOTO_WIDTH = 240, PHOTO_HEIGHT = 180, THUMB_SIZE = 38, VIEWER_BAR = 37, VIEWER_MARGIN = 24,
 };
 
 typedef enum { ITEM_AGENT, ITEM_NOTICE } ItemKind;
-typedef enum { APPROVAL_PENDING, APPROVAL_ALLOWED, APPROVAL_DENIED } ApprovalState;
+typedef enum { SEGMENT_TEXT, SEGMENT_THINKING, SEGMENT_TOOL, SEGMENT_APPROVAL } SegmentKind;
+typedef enum { APPROVAL_PENDING, APPROVAL_ALLOWED, APPROVAL_DENIED, APPROVAL_CLOSED } ApprovalState;
 
 typedef struct Item Item;
 
+/** One piece of an agent's turn, in the order it happened: reply text, reasoning, a tool call, or an approval. */
 typedef struct {
     Item *item;
-    char *id, *tool, *detail;
-    ApprovalState state;
-    bool allow;
-} Approval;
+    SegmentKind kind;
+    Ca_Div *div;
+    char *text;                  /* Text and thinking content; for a tool, its output. */
+    size_t length, capacity;
+    Zist_Markdown markdown;      /* Reply text only. */
+    uint64_t started, ended;     /* Thinking: when it began and ended, in uv_hrtime nanoseconds. */
+    bool open, toggled;          /* Thinking and tool bodies: shown now, and whether the user chose that. */
+    char *id, *name, *detail;    /* Tool call and approval request. */
+    Zist_StepState state;        /* Tool call: running, done, or failed. */
+    ApprovalState approval;
+    bool automatic, allow;
+} Segment;
 
 /** One agent's output, or a notice, within a turn. */
 struct Item {
     Zist_Chat *chat;
     ItemKind kind;
     char key[ZIST_NODE_KEY_SIZE];
-    char *title, *text, *activity, *error;
-    size_t length, capacity;
+    char *title, *text, *error;
     Zist_AgentProvider provider;
     Zist_StepState state;
     Zist_AgentUsage usage;
-    Ca_DynArray approvals;
+    Ca_DynArray segments;
     Ca_Div *div;
-    Zist_Markdown markdown;
 };
 
 /** An attachment shown in the composer tray or the transcript, with its chat for click handlers. */
@@ -144,6 +180,7 @@ struct Zist_Chat {
     Zist_Runner *runner;
     const Zist_Workflow *workflow;
     Zist_ChatCallbacks callbacks;
+    const Zist_Settings *settings;
     char *flow_name;
     Ca_Button *flow_chip;
     Ca_Div *page, *log;
@@ -189,20 +226,25 @@ static char *copy_prefix(const char *text, size_t limit)
     return copy;
 }
 
-/** Release an item and its approvals. */
+/** Release a segment and everything it owns. */
+static void free_segment(Segment *segment)
+{
+    zist_markdown_clear(&segment->markdown);
+    free(segment->text);
+    free(segment->id);
+    free(segment->name);
+    free(segment->detail);
+    free(segment);
+}
+
+/** Release an item and its segments. */
 static void free_item(Item *item)
 {
-    Approval *approvals = item->approvals.data;
-    for (size_t i = 0; i < item->approvals.count; ++i) {
-        free(approvals[i].id);
-        free(approvals[i].tool);
-        free(approvals[i].detail);
-    }
-    ca_dyn_array_destroy(&item->approvals);
-    zist_markdown_clear(&item->markdown);
+    Segment **segments = item->segments.data;
+    for (size_t i = 0; i < item->segments.count; ++i) free_segment(segments[i]);
+    ca_dyn_array_destroy(&item->segments);
     free(item->title);
     free(item->text);
-    free(item->activity);
     free(item->error);
     free(item);
 }
@@ -247,9 +289,8 @@ static Item *add_item(Zist_Chat *chat, ItemKind kind, const Zist_RunEvent *event
     Turn *turn = current_turn(chat);
     Item *item = turn ? calloc(1, sizeof(*item)) : NULL;
     if (!item) return NULL;
-    *item = (Item){.chat = chat, .kind = kind, .provider = event->provider, .state = ZIST_STEP_RUNNING,
-                   .markdown = {.open = chat->callbacks.open_link, .context = chat->callbacks.context}};
-    ca_dyn_array_init(&item->approvals, sizeof(Approval));
+    *item = (Item){.chat = chat, .kind = kind, .provider = event->provider, .state = ZIST_STEP_RUNNING};
+    ca_dyn_array_init(&item->segments, sizeof(Segment *));
     snprintf(item->key, sizeof(item->key), "%s", event->node ? event->node : "");
     item->title = copy_text(event->title ? event->title : "Workflow");
     if (kind == ITEM_NOTICE) item->text = copy_text(event->text);
@@ -261,27 +302,95 @@ static Item *add_item(Zist_Chat *chat, ItemKind kind, const Zist_RunEvent *event
     return item;
 }
 
-/** Append streamed text to an item. */
-static bool append_text(Item *item, const char *text)
-{
-    size_t length = strlen(text);
-    if (item->length + length + 1 > item->capacity) {
-        size_t capacity = item->capacity ? item->capacity : 512;
-        while (capacity < item->length + length + 1) capacity *= 2;
-        char *data = realloc(item->text, capacity);
-        if (!data) return false;
-        item->text = data;
-        item->capacity = capacity;
-    }
-    memcpy(item->text + item->length, text, length + 1);
-    item->length += length;
-    return true;
-}
-
-/** Redraw one item without rebuilding the transcript. */
+/** Redraw one item, including every segment, without rebuilding the transcript. */
 static void refresh_item(Item *item)
 {
     if (item->div) ca_div_invalidate(item->div);
+}
+
+/** Report whether a segment is reasoning that the settings keep out of the transcript. */
+static bool thinking_hidden(const Segment *segment)
+{
+    return segment->kind == SEGMENT_THINKING && segment->item->chat->settings->thinking == ZIST_THINKING_HIDDEN;
+}
+
+/** Redraw one segment alone, which is all a streamed delta changes. */
+static void refresh_segment(Segment *segment)
+{
+    if (thinking_hidden(segment)) return;
+    if (segment->div) ca_div_invalidate(segment->div);
+    else refresh_item(segment->item);
+}
+
+/** Return an item's newest segment, or NULL. */
+static Segment *last_segment(const Item *item)
+{
+    return item->segments.count ? ((Segment **)item->segments.data)[item->segments.count - 1] : NULL;
+}
+
+/** Stop the clock of a reasoning segment once something else happens. */
+static void end_thinking(Segment *segment)
+{
+    if (segment->kind != SEGMENT_THINKING || segment->ended) return;
+    segment->ended = uv_hrtime();
+    refresh_segment(segment);
+}
+
+/** Append a segment to an item, closing the reasoning that came before it. The caller redraws once it is filled in. */
+static Segment *add_segment(Item *item, SegmentKind kind)
+{
+    Segment *previous = last_segment(item);
+    if (previous) end_thinking(previous);
+    Segment *segment = calloc(1, sizeof(*segment));
+    if (!segment) return NULL;
+    *segment = (Segment){.item = item, .kind = kind, .started = uv_hrtime(), .state = ZIST_STEP_RUNNING,
+                         .markdown = {.open = item->chat->callbacks.open_link, .context = item->chat->callbacks.context}};
+    if (!ca_dyn_array_push(&item->segments, &segment)) {
+        free(segment);
+        return NULL;
+    }
+    return segment;
+}
+
+/** Append streamed text to a segment. */
+static bool append_text(Segment *segment, const char *text)
+{
+    size_t length = strlen(text);
+    if (segment->length + length + 1 > segment->capacity) {
+        size_t capacity = segment->capacity ? segment->capacity : 512;
+        while (capacity < segment->length + length + 1) capacity *= 2;
+        char *data = realloc(segment->text, capacity);
+        if (!data) return false;
+        segment->text = data;
+        segment->capacity = capacity;
+    }
+    memcpy(segment->text + segment->length, text, length + 1);
+    segment->length += length;
+    return true;
+}
+
+/** Add reply or reasoning text to the item's newest segment of that kind, or start a new one. */
+static void stream_text(Item *item, SegmentKind kind, const char *text)
+{
+    Segment *segment = last_segment(item);
+    if (!segment || segment->kind != kind) {
+        text += strspn(text, " \t\r\n");
+        if (!*text) return;
+        segment = add_segment(item, kind);
+    } else if (!segment->length) {
+        text += strspn(text, " \t\r\n");
+    }
+    if (segment && append_text(segment, text)) refresh_segment(segment);
+}
+
+/** Find a tool call by its ID, newest first. */
+static Segment *find_tool(const Item *item, const char *id)
+{
+    Segment **segments = item->segments.data;
+    for (size_t i = item->segments.count; id && i > 0; --i) {
+        if (segments[i - 1]->kind == SEGMENT_TOOL && segments[i - 1]->id && !strcmp(segments[i - 1]->id, id)) return segments[i - 1];
+    }
+    return NULL;
 }
 
 /** Show Send or Stop and enable New chat when idle. */
@@ -294,35 +403,33 @@ static void update_composer(Zist_Chat *chat)
 }
 
 /** Answer an approval request from its inline buttons. */
-static void approval_clicked(Approval *approval)
+static void approval_clicked(Segment *segment, bool allow)
 {
-    Item *item = approval->item;
-    if (approval->state != APPROVAL_PENDING) return;
-    if (zist_runner_approve(item->chat->runner, item->key, approval->id, approval->allow)) {
-        approval->state = approval->allow ? APPROVAL_ALLOWED : APPROVAL_DENIED;
+    Item *item = segment->item;
+    if (segment->approval != APPROVAL_PENDING) return;
+    if (zist_runner_approve(item->chat->runner, item->key, segment->id, allow)) {
+        segment->approval = allow ? APPROVAL_ALLOWED : APPROVAL_DENIED;
     } else {
         free(item->error);
         item->error = copy_text("The approval could not be delivered.");
+        refresh_item(item);
+        return;
     }
-    refresh_item(item);
+    refresh_segment(segment);
 }
 
 /** Allow a pending request. */
 static void allow_clicked(Ca_Button *button, void *context)
 {
     (void)button;
-    Approval *approval = context;
-    approval->allow = true;
-    approval_clicked(approval);
+    approval_clicked(context, true);
 }
 
 /** Deny a pending request. */
 static void deny_clicked(Ca_Button *button, void *context)
 {
     (void)button;
-    Approval *approval = context;
-    approval->allow = false;
-    approval_clicked(approval);
+    approval_clicked(context, false);
 }
 
 /** Format token usage for an item header. */
@@ -340,12 +447,189 @@ static void format_usage(const Zist_AgentUsage *usage, char *out, size_t size)
         snprintf(out + length, size - (size_t)length, " · $%.3f", usage->estimated_cost_usd);
 }
 
-/** Draw an agent's header, reply, activity, approvals, and outcome. */
+/** Report whether a reasoning block is still being written. */
+static bool thinking_live(const Segment *segment)
+{
+    return segment->kind == SEGMENT_THINKING && !segment->ended && segment->item->state == ZIST_STEP_RUNNING;
+}
+
+/** Report whether a reasoning or tool body is showing: the user's choice, else the setting's default. */
+static bool segment_open(const Segment *segment)
+{
+    if (segment->toggled) return segment->open;
+    const Zist_Settings *settings = segment->item->chat->settings;
+    if (segment->kind == SEGMENT_THINKING) return settings->thinking == ZIST_THINKING_EXPANDED || thinking_live(segment);
+    return settings->tools_expanded;
+}
+
+/** Show or hide a reasoning or tool body from its header. */
+static void segment_toggled(Ca_Button *button, void *context)
+{
+    (void)button;
+    Segment *segment = context;
+    segment->open = !segment_open(segment);
+    segment->toggled = true;
+    refresh_segment(segment);
+}
+
+/** Draw a reasoning block: a header that folds the text, which streams in while the model is thinking. */
+static void draw_thinking(Segment *segment)
+{
+    if (segment->item->chat->settings->thinking == ZIST_THINKING_HIDDEN) return;
+    bool live = thinking_live(segment), open = segment_open(segment);
+    char label[48] = "Thinking…";
+    if (!live) {
+        unsigned long long seconds = segment->ended > segment->started ? (segment->ended - segment->started) / 1000000000ULL : 0;
+        if (seconds >= 60) snprintf(label, sizeof(label), "Thought for %llum %llus", seconds / 60, seconds % 60);
+        else if (seconds) snprintf(label, sizeof(label), "Thought for %llus", seconds);
+        else snprintf(label, sizeof(label), "Thought");
+    }
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-think"});
+    ca_btn_begin(&(Ca_BtnDesc){.style = "zist-chat-think-head", .on_click = segment_toggled, .click_data = segment});
+    ca_text(&(Ca_TextDesc){.text = open ? CA_ICON_NF_COD_CHEVRON_DOWN : CA_ICON_NF_COD_CHEVRON_RIGHT,
+                           .style = "zist-chat-think-icon"});
+    ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_LIGHTBULB, .style = "zist-chat-think-icon"});
+    ca_text(&(Ca_TextDesc){.text = label, .style = live ? "zist-chat-think-label live" : "zist-chat-think-label"});
+    ca_btn_end();
+    if (open && segment->length) {
+        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-think-body"});
+        ca_text(&(Ca_TextDesc){.text = segment->text, .wrap = true, .style = "zist-chat-think-text"});
+        ca_div_end();
+    }
+    ca_div_end();
+}
+
+/** Pick the icon that says what kind of tool ran. */
+static const char *tool_icon(const char *name)
+{
+    static const struct { const char *name, *icon; } icons[] = {
+        {"Bash", CA_ICON_NF_COD_TERMINAL}, {"Command", CA_ICON_NF_COD_TERMINAL},
+        {"Read", CA_ICON_NF_COD_FILE}, {"View image", CA_ICON_NF_COD_FILE_MEDIA},
+        {"Edit", CA_ICON_NF_COD_EDIT}, {"Write", CA_ICON_NF_COD_EDIT}, {"MultiEdit", CA_ICON_NF_COD_EDIT},
+        {"NotebookEdit", CA_ICON_NF_COD_EDIT}, {"Edit files", CA_ICON_NF_COD_EDIT},
+        {"Grep", CA_ICON_NF_COD_SEARCH}, {"Glob", CA_ICON_NF_COD_SEARCH}, {"LS", CA_ICON_NF_COD_SEARCH},
+        {"WebSearch", CA_ICON_NF_COD_SEARCH}, {"Web search", CA_ICON_NF_COD_SEARCH},
+        {"WebFetch", CA_ICON_NF_COD_GLOBE}, {"Task", CA_ICON_NF_COD_SPARKLE}, {"Agent", CA_ICON_NF_COD_SPARKLE},
+        {"TodoWrite", CA_ICON_NF_COD_CHECKLIST},
+    };
+    for (size_t i = 0; name && i < sizeof(icons) / sizeof(icons[0]); ++i) {
+        if (!strcmp(name, icons[i].name)) return icons[i].icon;
+    }
+    return CA_ICON_NF_COD_TOOLS;
+}
+
+/** Copy text onto one line for a header, turning line breaks into spaces and cutting it at limit bytes. */
+static void one_line(const char *text, char *out, size_t size, size_t limit)
+{
+    size_t length = 0;
+    for (; text && *text && length + 4 < size && length < limit; ++text) {
+        out[length++] = *text == '\n' || *text == '\r' || *text == '\t' ? ' ' : *text;
+    }
+    out[length] = '\0';
+    if (text && *text && length + 4 < size) strcpy(out + length, "…");
+}
+
+/** Draw a tool call: a one-line header with its input and outcome, and its full input and output when opened. */
+static void draw_tool(Segment *segment)
+{
+    bool open = segment_open(segment);
+    bool running = segment->state == ZIST_STEP_RUNNING && segment->item->state == ZIST_STEP_RUNNING;
+    bool failed = segment->state == ZIST_STEP_FAILED;
+    char line[320];
+    one_line(segment->detail, line, sizeof(line), 240);
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-tool"});
+    ca_btn_begin(&(Ca_BtnDesc){.style = "zist-chat-tool-head", .on_click = segment_toggled, .click_data = segment});
+    ca_text(&(Ca_TextDesc){.text = tool_icon(segment->name), .style = "zist-chat-tool-icon"});
+    ca_text(&(Ca_TextDesc){.text = segment->name ? segment->name : "Tool", .style = "zist-chat-tool-name"});
+    ca_text(&(Ca_TextDesc){.text = line, .style = "zist-chat-tool-detail"});
+    ca_text(&(Ca_TextDesc){.text = running ? CA_ICON_NF_COD_LOADING : failed ? CA_ICON_NF_COD_ERROR : CA_ICON_NF_COD_CHECK,
+                           .style = running ? "zist-chat-tool-status running" : failed ? "zist-chat-tool-status failed" :
+                                    "zist-chat-tool-status"});
+    ca_btn_end();
+    if (open && (segment->detail || segment->length)) {
+        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-tool-more"});
+        if (segment->detail) {
+            char *input = copy_prefix(segment->detail, TOOL_INPUT_LIMIT);
+            ca_text(&(Ca_TextDesc){.text = "INPUT", .style = "zist-chat-tool-label"});
+            ca_text(&(Ca_TextDesc){.text = input ? input : "", .wrap = true, .style = "zist-chat-tool-code"});
+            free(input);
+        }
+        if (segment->length) {
+            char *output = copy_prefix(segment->text, TOOL_OUTPUT_LIMIT);
+            ca_text(&(Ca_TextDesc){.text = failed ? "ERROR" : "OUTPUT", .style = "zist-chat-tool-label"});
+            ca_text(&(Ca_TextDesc){.text = output ? output : "", .wrap = true, .style = "zist-chat-tool-code"});
+            free(output);
+        }
+        ca_div_end();
+    }
+    ca_div_end();
+}
+
+/** Draw a permission request: Allow and Deny while it waits, and a one-line record once decided. */
+static void draw_approval(Segment *segment)
+{
+    const char *tool = segment->name ? segment->name : "this action";
+    bool pending = segment->approval == APPROVAL_PENDING && segment->item->state == ZIST_STEP_RUNNING;
+    char title[192];
+    if (!pending) {
+        const char *icon = CA_ICON_NF_COD_CHECK, *style = "zist-chat-decided-icon";
+        if (segment->approval == APPROVAL_ALLOWED) {
+            snprintf(title, sizeof(title), segment->automatic ? "Auto-approved %s" : "Allowed %s", tool);
+        } else if (segment->approval == APPROVAL_DENIED) {
+            snprintf(title, sizeof(title), "Denied %s", tool);
+            icon = CA_ICON_NF_COD_CLOSE;
+            style = "zist-chat-decided-icon denied";
+        } else {
+            snprintf(title, sizeof(title), "Request for %s was not answered", tool);
+            icon = CA_ICON_NF_COD_CIRCLE_SLASH;
+            style = "zist-chat-decided-icon closed";
+        }
+        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-decided"});
+        ca_text(&(Ca_TextDesc){.text = icon, .style = style});
+        ca_text(&(Ca_TextDesc){.text = title, .style = "zist-chat-decided-text"});
+        ca_div_end();
+        return;
+    }
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-approval"});
+    snprintf(title, sizeof(title), "Allow %s?", tool);
+    ca_text(&(Ca_TextDesc){.text = title, .wrap = true, .style = "zist-chat-approval-title"});
+    if (segment->detail) ca_text(&(Ca_TextDesc){.text = segment->detail, .wrap = true, .style = "zist-chat-approval-detail"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-row"});
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Allow", .style = "zist-button primary", .on_click = allow_clicked, .click_data = segment});
+    ca_btn_end();
+    ca_btn_begin(&(Ca_BtnDesc){.text = "Deny", .style = "zist-button", .on_click = deny_clicked, .click_data = segment});
+    ca_btn_end();
+    ca_div_end();
+    ca_div_end();
+}
+
+/** Draw one segment of an agent's turn. */
+static void build_segment(Ca_Div *div, void *context)
+{
+    (void)div;
+    Segment *segment = context;
+    zist_markdown_clear(&segment->markdown);
+    switch (segment->kind) {
+    case SEGMENT_TEXT:
+        if (segment->length) zist_markdown_draw(&segment->markdown, segment->text);
+        break;
+    case SEGMENT_THINKING:
+        draw_thinking(segment);
+        break;
+    case SEGMENT_TOOL:
+        draw_tool(segment);
+        break;
+    case SEGMENT_APPROVAL:
+        draw_approval(segment);
+        break;
+    }
+}
+
+/** Draw an agent's header, then its reasoning, tool calls, approvals, and reply in the order they happened. */
 static void build_item(Ca_Div *div, void *context)
 {
     (void)div;
     Item *item = context;
-    zist_markdown_clear(&item->markdown);
     if (item->kind == ITEM_NOTICE) {
         ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-notice"});
         ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_INFO, .style = "zist-chat-notice-icon"});
@@ -367,42 +651,22 @@ static void build_item(Ca_Div *div, void *context)
     else if (failed) ca_text(&(Ca_TextDesc){.text = "Failed", .style = "zist-chat-state failed"});
     char usage[96];
     format_usage(&item->usage, usage, sizeof(usage));
-    ca_text(&(Ca_TextDesc){.text = usage, .style = "zist-chat-usage"});
+    ca_text(&(Ca_TextDesc){.text = item->chat->settings->show_usage ? usage : "", .style = "zist-chat-usage"});
     ca_div_end();
 
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-body"});
-    if (item->length) zist_markdown_draw(&item->markdown, item->text);
-    else if (running) ca_text(&(Ca_TextDesc){.text = "Thinking…", .style = "zist-chat-muted"});
-    if (running && item->activity) {
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-activity"});
-        ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_TOOLS, .style = "zist-chat-activity-icon"});
-        ca_text(&(Ca_TextDesc){.text = item->activity, .wrap = true, .style = "zist-chat-activity-text"});
+    Segment **segments = item->segments.data;
+    for (size_t i = 0; i < item->segments.count; ++i) {
+        segments[i]->div = NULL;
+        if (thinking_hidden(segments[i])) continue;
+        char key[32];
+        snprintf(key, sizeof(key), "seg-%zu", i);
+        ca_reconcile_key(key);
+        segments[i]->div = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-seg"});
         ca_div_end();
+        if (segments[i]->div) ca_div_set_builder(segments[i]->div, build_segment, segments[i]);
     }
-
-    Approval *approvals = item->approvals.data;
-    for (size_t i = 0; i < item->approvals.count; ++i) {
-        Approval *approval = &approvals[i];
-        ca_reconcile_key(approval->id);
-        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-approval"});
-        char title[160];
-        snprintf(title, sizeof(title), approval->state == APPROVAL_PENDING ? "Allow %s?" :
-                 approval->state == APPROVAL_ALLOWED ? "Allowed %s" : "Denied %s",
-                 approval->tool ? approval->tool : "this action");
-        ca_text(&(Ca_TextDesc){.text = title, .wrap = true, .style = "zist-chat-approval-title"});
-        if (approval->detail) ca_text(&(Ca_TextDesc){.text = approval->detail, .wrap = true, .style = "zist-chat-approval-detail"});
-        if (approval->state == APPROVAL_PENDING && running) {
-            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-row"});
-            ca_btn_begin(&(Ca_BtnDesc){.text = "Allow", .style = "zist-button primary",
-                                       .on_click = allow_clicked, .click_data = approval});
-            ca_btn_end();
-            ca_btn_begin(&(Ca_BtnDesc){.text = "Deny", .style = "zist-button",
-                                       .on_click = deny_clicked, .click_data = approval});
-            ca_btn_end();
-            ca_div_end();
-        }
-        ca_div_end();
-    }
+    if (!item->segments.count && running) ca_text(&(Ca_TextDesc){.text = "Thinking…", .style = "zist-chat-muted"});
     if (item->error) {
         ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-callout"});
         ca_text(&(Ca_TextDesc){.text = CA_ICON_NF_COD_ERROR, .style = "zist-chat-callout-icon"});
@@ -647,7 +911,7 @@ static void build_log(Ca_Div *div, void *context)
     Turn **turns = chat->turns.data;
     for (size_t i = 0; i < chat->turns.count; ++i) {
         Turn *turn = turns[i];
-        char key[32];
+        char key[48];
         snprintf(key, sizeof(key), "turn-%zu", i);
         ca_reconcile_key(key);
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-turn"});
@@ -706,44 +970,62 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         if (!item) add_item(chat, ITEM_AGENT, event);
         break;
     case ZIST_RUN_STEP_TEXT:
-        if (item && append_text(item, event->text)) refresh_item(item);
+        if (item && event->text) stream_text(item, SEGMENT_TEXT, event->text);
         break;
-    case ZIST_RUN_STEP_ACTIVITY:
+    case ZIST_RUN_STEP_THINKING:
+        if (item && event->text) stream_text(item, SEGMENT_THINKING, event->text);
+        break;
+    case ZIST_RUN_STEP_ACTIVITY: {
         if (!item) break;
-        free(item->activity);
-        item->activity = NULL;
-        if (!event->success && event->text) {
-            char line[256];
-            snprintf(line, sizeof(line), "%s%s%s", event->text, event->detail ? ": " : "",
-                     event->detail ? event->detail : "");
-            item->activity = copy_prefix(line, 200);
+        Segment *tool = find_tool(item, event->id);
+        if (!tool) {
+            tool = add_segment(item, SEGMENT_TOOL);
+            if (!tool) break;
+            tool->id = copy_text(event->id);
         }
-        refresh_item(item);
+        if (event->text && !tool->name) tool->name = copy_text(event->text);
+        if (!event->success) {
+            if (event->detail && !tool->detail) tool->detail = copy_text(event->detail);
+        } else {
+            tool->state = event->error ? ZIST_STEP_FAILED : ZIST_STEP_DONE;
+            if (event->detail && *event->detail && !tool->length) append_text(tool, event->detail);
+        }
+        refresh_segment(tool);
         break;
+    }
     case ZIST_RUN_STEP_APPROVAL: {
         if (!item) break;
-        Approval approval = {.item = item, .id = copy_text(event->id), .tool = copy_text(event->text),
-                             .detail = copy_prefix(event->detail, APPROVAL_DETAIL_LIMIT)};
-        if (!approval.id || !ca_dyn_array_push(&item->approvals, &approval)) {
-            free(approval.id);
-            free(approval.tool);
-            free(approval.detail);
-            zist_runner_approve(chat->runner, item->key, event->id, false);
+        Segment *request = add_segment(item, SEGMENT_APPROVAL);
+        if (!request) {
+            if (!event->success) zist_runner_approve(chat->runner, item->key, event->id, false);
             break;
         }
-        Approval *approvals = item->approvals.data;
-        for (size_t i = 0; i < item->approvals.count; ++i) approvals[i].item = item;
+        request->id = copy_text(event->id);
+        request->name = copy_text(event->text);
+        request->detail = copy_prefix(event->detail, APPROVAL_DETAIL_LIMIT);
+        request->automatic = event->success;
+        request->approval = event->success ? APPROVAL_ALLOWED : APPROVAL_PENDING;
         refresh_item(item);
         break;
     }
-    case ZIST_RUN_STEP_FINISHED:
+    case ZIST_RUN_STEP_FINISHED: {
         if (!item) break;
         item->state = event->success ? ZIST_STEP_DONE : ZIST_STEP_FAILED;
         item->usage = event->usage;
         free(item->error);
         item->error = event->success ? NULL : copy_text(event->text ? event->text : "The agent did not finish.");
+        Segment **segments = item->segments.data;
+        for (size_t i = 0; i < item->segments.count; ++i) {
+            end_thinking(segments[i]);
+            if (segments[i]->kind == SEGMENT_TOOL && segments[i]->state == ZIST_STEP_RUNNING) {
+                segments[i]->state = event->success ? ZIST_STEP_DONE : ZIST_STEP_FAILED;
+            } else if (segments[i]->kind == SEGMENT_APPROVAL && segments[i]->approval == APPROVAL_PENDING) {
+                segments[i]->approval = APPROVAL_CLOSED;
+            }
+        }
         refresh_item(item);
         break;
+    }
     case ZIST_RUN_NOTICE:
         add_item(chat, ITEM_NOTICE, event);
         break;
@@ -828,11 +1110,12 @@ static void flow_chip_clicked(Ca_Button *button, void *context)
 }
 
 Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Workflow *workflow,
-                           const Zist_ChatCallbacks *callbacks)
+                           const Zist_Settings *settings, const Zist_ChatCallbacks *callbacks)
 {
     Zist_Chat *chat = calloc(1, sizeof(*chat));
     if (!chat) return NULL;
-    *chat = (Zist_Chat){.window = window, .runner = runner, .workflow = workflow, .callbacks = *callbacks};
+    *chat = (Zist_Chat){.window = window, .runner = runner, .workflow = workflow, .settings = settings,
+                        .callbacks = *callbacks};
     ca_dyn_array_init(&chat->turns, sizeof(Turn *));
     chat->images = zist_image_cache_create(ca_window_instance(window));
     chat->page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat"});
@@ -986,6 +1269,11 @@ void zist_chat_set_flow(Zist_Chat *chat, const char *name)
     snprintf(label, sizeof(label), "%s  %s", CA_ICON_NF_COD_LAYERS, name);
     ca_set_text(chat->flow_chip, label);
     update_flow(chat);
+    ca_div_invalidate(chat->log);
+}
+
+void zist_chat_settings_changed(Zist_Chat *chat)
+{
     ca_div_invalidate(chat->log);
 }
 

@@ -270,7 +270,8 @@ char *zist_workflow_serialize(const Zist_Workflow *workflow)
         if (ok && node->type->kind == ZIST_NODE_AGENT) {
             ok = yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[node->agent.provider]) &&
                  yyjson_mut_obj_add_str(doc, item, "access", access_ids[node->agent.access]) &&
-                 (!node->agent.model[0] || yyjson_mut_obj_add_str(doc, item, "model", node->agent.model));
+                 (!node->agent.model[0] || yyjson_mut_obj_add_str(doc, item, "model", node->agent.model)) &&
+                 (!node->agent.auto_approve || yyjson_mut_obj_add_bool(doc, item, "auto_approve", true));
         }
     }
     const Zist_WorkflowLink *link = workflow->links.data;
@@ -376,6 +377,7 @@ bool zist_workflow_parse(Zist_Workflow *workflow, const char *json)
         if (access < ZIST_ACCESS_COUNT) node->agent.access = (Zist_AgentAccess)access;
         const char *model = yyjson_get_str(yyjson_obj_get(item, "model"));
         if (model) snprintf(node->agent.model, sizeof(node->agent.model), "%s", model);
+        node->agent.auto_approve = yyjson_is_true(yyjson_obj_get(item, "auto_approve"));
     }
     workflow->next_id = next_id;
     yyjson_arr_foreach(links, index, count, item) {

@@ -57,7 +57,8 @@ struct Zist_FileWorkspace {
         Zist_WorkspacePage page;
         size_t index;
     } pages[ZIST_WORKSPACE_PAGE_LIMIT];
-    size_t page_count, page;
+    size_t page_count, page, return_page;
+    int style_width, style_font, style_line;
     Zist_WorkspaceFileFn add_file;
     void *add_context;
     Ca_Label *active_tab_label;
@@ -689,6 +690,10 @@ static void document_event(Zist_DocumentEvent event, uint32_t id, const char *te
     }
     if (event == ZIST_DOC_READY) {
         workspace->startup_deadline = 0;
+        if (workspace->style_width) {
+            zist_document_editor_set_style(workspace->document_editor, workspace->style_width, workspace->style_font,
+                                           workspace->style_line);
+        }
         refresh_editor(workspace);
         return;
     }
@@ -757,6 +762,14 @@ static void show_pinned(Ca_Button *button, void *context)
     zist_file_workspace_show_page(pinned->workspace, pinned->index);
 }
 
+/** Close a transient page's tab and go back to the page that was open before it. */
+static void close_pinned(Ca_Button *button, void *context)
+{
+    (void)button;
+    const struct PinnedPage *pinned = context;
+    zist_file_workspace_show_page(pinned->workspace, pinned->workspace->return_page);
+}
+
 /** Build the pinned page tabs and one tab for each open file. */
 static void build_tabs(Ca_Div *pane, void *context)
 {
@@ -770,10 +783,17 @@ static void build_tabs(Ca_Div *pane, void *context)
     workspace->active_tab_label = NULL;
     for (size_t i = 0; i < workspace->page_count; ++i) {
         bool active = !workspace->active && workspace->page == i;
+        bool transient = workspace->pages[i].page.transient;
+        if (transient && !active) continue;
         ca_div_begin(&(Ca_DivDesc){.style = active ? "zist-ws-tab active" : "zist-ws-tab"});
         ca_btn_begin(&(Ca_BtnDesc){.text = workspace->pages[i].page.label, .style = "zist-ws-tab-btn",
             .on_click = show_pinned, .click_data = &workspace->pages[i]});
         ca_btn_end();
+        if (transient) {
+            ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CLOSE, .style = "zist-ws-tab-close",
+                .on_click = close_pinned, .click_data = &workspace->pages[i]});
+            ca_btn_end();
+        }
         ca_div_end();
     }
     FileTab **tabs = workspace->open_tabs.data;
@@ -857,6 +877,7 @@ void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index)
 {
     if (index >= workspace->page_count) return;
     bool changed = workspace->page != index;
+    if (!workspace->pages[index].page.transient) workspace->return_page = index;
     workspace->page = index;
     if (workspace->active) {
         activate(workspace, NULL);
@@ -864,6 +885,14 @@ void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index)
         show_active(workspace);
         ca_div_invalidate(workspace->tabs);
     }
+}
+
+void zist_file_workspace_set_style(Zist_FileWorkspace *workspace, int width, int font, int line_percent)
+{
+    workspace->style_width = width;
+    workspace->style_font = font;
+    workspace->style_line = line_percent;
+    zist_document_editor_set_style(workspace->document_editor, width, font, line_percent);
 }
 
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event)

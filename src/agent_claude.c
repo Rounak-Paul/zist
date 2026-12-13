@@ -21,6 +21,7 @@ typedef struct {
     bool usage_result;
     bool has_quota_snapshot;
     bool usage_report;
+    bool thinking_streamed, thinking_seen, thinking_break;
 } ClaudeState;
 
 /** Create a streaming CLI record and return its root object. */
@@ -242,6 +243,8 @@ static bool refresh(Zist_Agent *agent)
 /** Submit a user turn on the persistent Claude Code stream. */
 static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
 {
+    ClaudeState *state = agent->driver_state;
+    state->thinking_streamed = state->thinking_seen = state->thinking_break = false;
     yyjson_mut_val *root;
     yyjson_mut_doc *doc = record("user", &root);
     if (!doc) return false;
@@ -372,20 +375,83 @@ static void emit_quota(Zist_Agent *agent, yyjson_val *rate)
     }});
 }
 
-/** Translate Claude tool-use and tool-result blocks into activity events. */
+/** Pick the field of a tool's input that best says what it does. */
+static const char *tool_summary(yyjson_val *input)
+{
+    static const char *const keys[] = {"command", "file_path", "path", "pattern", "url", "query", "notebook_path",
+                                       "description", "prompt"};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+        const char *value = zist_json_str(input, keys[i]);
+        if (value && *value) return value;
+    }
+    return NULL;
+}
+
+/** Join the text of a tool result, which is either a string or an array of text blocks. Returns an owned string. */
+static char *result_text(yyjson_val *content)
+{
+    if (yyjson_is_str(content)) return zist_agent_copy(yyjson_get_str(content));
+    if (!yyjson_is_arr(content)) return NULL;
+    size_t length = 0, index, count;
+    yyjson_val *part;
+    yyjson_arr_foreach(content, index, count, part) {
+        const char *text = zist_json_str(part, "text");
+        if (text) length += strlen(text) + 1;
+    }
+    char *joined = length ? malloc(length + 1) : NULL;
+    if (!joined) return NULL;
+    length = 0;
+    yyjson_arr_foreach(content, index, count, part) {
+        const char *text = zist_json_str(part, "text");
+        if (!text) continue;
+        size_t size = strlen(text);
+        if (length) joined[length++] = '\n';
+        memcpy(joined + length, text, size);
+        length += size;
+    }
+    joined[length] = '\0';
+    return joined;
+}
+
+/** Translate Claude thinking, tool-use, and tool-result blocks into events. */
 static void emit_activity(Zist_Agent *agent, yyjson_val *message, bool completed)
 {
+    ClaudeState *state = agent->driver_state;
     size_t index, count;
     yyjson_val *block;
     yyjson_arr_foreach(yyjson_obj_get(yyjson_obj_get(message, "message"), "content"), index, count, block) {
         const char *type = zist_json_str(block, "type");
         if (!type) continue;
-        if (!strcmp(type, "tool_use") || !strcmp(type, "tool_result")) {
+        if (!strcmp(type, "thinking") && !completed) {
+            const char *text = zist_json_str(block, "thinking");
+            if (text && *text && !state->thinking_streamed) {
+                if (state->thinking_seen) zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = "\n\n"});
+                state->thinking_seen = true;
+                zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = text});
+            }
+        } else if (!strcmp(type, "tool_use") && !completed) {
+            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY, .id = zist_json_str(block, "id"),
+                .text = zist_json_str(block, "name"), .detail = tool_summary(yyjson_obj_get(block, "input"))});
+        } else if (!strcmp(type, "tool_result") && completed) {
+            char *output = result_text(yyjson_obj_get(block, "content"));
             zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACTIVITY,
-                .id = zist_json_str(block, completed ? "tool_use_id" : "id"),
-                .text = zist_json_str(block, "name"), .success = completed});
+                .id = zist_json_str(block, "tool_use_id"), .detail = output, .success = true,
+                .error = yyjson_is_true(yyjson_obj_get(block, "is_error"))});
+            free(output);
         }
     }
+}
+
+/** Emit a streamed thinking delta, separating it from an earlier thinking block. */
+static void emit_thinking(Zist_Agent *agent, const char *text)
+{
+    ClaudeState *state = agent->driver_state;
+    if (state->thinking_break) {
+        state->thinking_break = false;
+        if (state->thinking_seen) zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = "\n\n"});
+    }
+    state->thinking_seen = state->thinking_streamed = true;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = text});
 }
 
 /** Decode CLI control replies, streamed text, activity, and end-of-turn usage. */
@@ -432,11 +498,20 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
     const char *id = zist_json_str(message, "session_id");
     if (id) zist_agent_set_session(agent, id);
     if (!strcmp(type, "stream_event")) {
-        yyjson_val *delta = yyjson_obj_get(yyjson_obj_get(message, "event"), "delta");
+        yyjson_val *event = yyjson_obj_get(message, "event");
+        const char *kind = zist_json_str(event, "type");
+        if (kind && !strcmp(kind, "content_block_start")) {
+            const char *block = zist_json_str(yyjson_obj_get(event, "content_block"), "type");
+            if (block && !strcmp(block, "thinking")) ((ClaudeState *)agent->driver_state)->thinking_break = true;
+        }
+        yyjson_val *delta = yyjson_obj_get(event, "delta");
         const char *text = zist_json_str(delta, "text");
+        const char *thought = zist_json_str(delta, "thinking");
         if (text && *text) {
             agent->streamed = true;
             zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+        } else if (thought && *thought) {
+            emit_thinking(agent, thought);
         }
     } else if (!strcmp(type, "assistant") || !strcmp(type, "user")) {
         emit_activity(agent, message, !strcmp(type, "user"));

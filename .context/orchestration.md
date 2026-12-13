@@ -15,9 +15,12 @@
   - Claude: `--setting-sources ""`, `--disable-slash-commands`, `--strict-mcp-config`, plus per-access tools/permission mode.
   - Codex: `--disable hooks/apps/plugins/memories`, thread config `project_doc_max_bytes:0` and `mcp_servers:{}`, plus a sandbox and approval policy per access level.
   - Unverified: CLAUDE.md suppression. Codex user skills may still load.
+- Auto-approve: an Agent node's `auto_approve` flag (`.zf` `"auto_approve": true`, set in the Graph inspector, shown as "· AUTO" in the node badge) and the global Permissions setting (`zist_runner_set_auto_approve`) make the runner answer approval requests itself, from `agent_event`, right after the agent stores the request. The chat shows them as auto-approved. Read access never asks, so the flag does nothing there.
 - Approvals: Claude shows `input.command`, then `file_path`, then the description. Codex shows "command" or "file changes". Codex `userMessage` items are not reported as activity, and other item kinds get labels such as Running or Editing. Consecutive Codex agent messages within one turn are separated by a blank line.
 - `src/chat.c` is the Chat page and observes the runner:
-  - Turns hold agent blocks, each with its own builder so streaming rebuilds one block. A block shows a status dot, title, provider, usage, Markdown reply, activity line, inline Allow/Deny approvals, and errors. Notices appear too.
+  - Turns hold agent items, and each item is an ordered list of segments appended in the order events arrive: reply text (Markdown), thinking, tool calls, and approvals. Each segment has its own builder, so a streamed delta rebuilds one segment; adding a segment rebuilds the item. A reply that comes after a tool call therefore appears below it, not above.
+  - Thinking (`ZIST_RUN_STEP_THINKING`) streams into a block that folds to "Thought for Ns" once the agent moves on (per the Reasoning setting); click to open it again. A tool call (`ZIST_RUN_STEP_ACTIVITY`, started then finished by `id`) is one row with its tool, input, and outcome; click for the full input and output. Approvals are Allow/Deny cards while pending and one-line records afterwards ("Auto-approved Bash"). A finished item closes still-running tools and unanswered approvals.
+  - Notices and errors appear too.
   - The composer has a multiline input with `on_submit` (a Causality input option): Enter sends and Shift+Enter inserts a newline. Cmd/Ctrl+Enter also sends. Send becomes Stop while running. The + button starts a new chat and resets sessions. A flow summary shows the agents ordered by x position, or errors.
   - The transcript follows new output until the user scrolls up. It is not persisted.
 - Live-verified on macOS:

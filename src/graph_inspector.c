@@ -1,5 +1,6 @@
 #include "graph_inspector.h"
 
+#include <ca_components.h>
 #include <ca_icons.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +59,9 @@ const char zist_graph_inspector_css[] =
     ".zist-insp-check-icon { flex-shrink: 0; color: var(--zist-warn); font-size: 12px; }"
     ".zist-insp-check.ok .zist-insp-check-icon { color: var(--zist-accent); }"
     ".zist-insp-check-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 11px; }"
+    ".zist-insp-switch-row { width: 100%; gap: 8px; align-items: center; }"
+    ".zist-insp-switch-label { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-switch { width: 30px; height: 16px; flex-shrink: 0; }"
     ".zist-insp-actions { width: 100%; padding: 14px 12px 14px 12px; gap: 6px; flex-shrink: 0; align-items: center; }";
 
 enum { INSPECTOR_TITLE_LIMIT = 63 };
@@ -194,6 +198,19 @@ static void access_clicked(Ca_Button *button, void *context)
     emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
 }
 
+/** Turn automatic approval of the selected agent's requests on or off. */
+static void auto_approve_changed(Ca_Toggle *toggle, void *context)
+{
+    Zist_GraphInspector *inspector = context;
+    Zist_WorkflowNode *node = single_node(inspector);
+    if (!node || node->type->kind != ZIST_NODE_AGENT) return;
+    bool on = ca_toggle_get(toggle);
+    if (node->agent.auto_approve == on) return;
+    node->agent.auto_approve = on;
+    ca_div_invalidate(inspector->form);
+    emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
+}
+
 /** Ask the owner to open the selected document node's file. */
 static void open_clicked(Ca_Button *button, void *context)
 {
@@ -278,6 +295,19 @@ static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_Workflo
     }
     ca_div_end();
     ca_text(&(Ca_TextDesc){.text = access_notes[active], .wrap = true, .style = "zist-insp-note"});
+    ca_div_end();
+
+    bool asks = node->agent.access != ZIST_ACCESS_READ && node->agent.access != ZIST_ACCESS_NONE;
+    begin_field("Approvals");
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-switch-row"});
+    ca_text(&(Ca_TextDesc){.text = "Auto-approve requests", .style = "zist-insp-switch-label"});
+    ca_toggle(&(Ca_ToggleDesc){.on = node->agent.auto_approve && asks, .disabled = !asks, .style = "zist-switch",
+                               .on_change = auto_approve_changed, .change_data = inspector});
+    ca_div_end();
+    ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
+        .text = !asks ? "Read access never asks, so there is nothing to approve." :
+                node->agent.auto_approve ? "Edits and commands run without asking. Review the agent's access first." :
+                "Each edit or command waits for Allow or Deny in the chat."});
     ca_div_end();
 }
 

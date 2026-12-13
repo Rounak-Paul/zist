@@ -56,7 +56,7 @@ struct Zist_Runner {
     Ca_DynArray sessions;
     Step *steps;
     size_t step_count;
-    bool busy, stopping, advance;
+    bool busy, stopping, advance, auto_approve;
 };
 
 /** Copy a nullable string. */
@@ -253,12 +253,19 @@ static void agent_event(const Zist_AgentEvent *event, void *context)
         out.text = event->text;
         emit(runner, out);
         break;
+    case ZIST_AGENT_THINKING:
+        if (!event->text) return;
+        out.type = ZIST_RUN_STEP_THINKING;
+        out.text = event->text;
+        emit(runner, out);
+        break;
     case ZIST_AGENT_ACTIVITY:
         out.type = ZIST_RUN_STEP_ACTIVITY;
         out.id = event->id;
         out.text = event->text;
         out.detail = event->detail;
         out.success = event->success;
+        out.error = event->error;
         emit(runner, out);
         break;
     case ZIST_AGENT_APPROVAL:
@@ -266,6 +273,9 @@ static void agent_event(const Zist_AgentEvent *event, void *context)
         out.id = event->id;
         out.text = event->text;
         out.detail = event->detail;
+        /* The request is stored before the event is published, so it can be answered from here. */
+        out.success = (step->config.auto_approve || runner->auto_approve) && session->agent &&
+                      zist_agent_approve(session->agent, event->id, true);
         emit(runner, out);
         break;
     case ZIST_AGENT_USAGE:
@@ -687,6 +697,11 @@ void zist_runner_stop(Zist_Runner *runner)
         }
     }
     advance(runner);
+}
+
+void zist_runner_set_auto_approve(Zist_Runner *runner, bool enabled)
+{
+    runner->auto_approve = enabled;
 }
 
 bool zist_runner_approve(Zist_Runner *runner, const char *node, const char *id, bool allow)

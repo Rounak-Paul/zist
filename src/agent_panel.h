@@ -4,8 +4,25 @@
 
 typedef struct Zist_AgentPanel Zist_AgentPanel;
 
-/** Build the detected-agent panel and connect its cards to their CLI sessions. */
-Zist_AgentPanel *zist_show_agent_panel(Ca_Window *window);
+/** Create the panel for the installed agent CLIs. No CLI is started until zist_agent_panel_start. */
+Zist_AgentPanel *zist_agent_panel_create(void);
 
-/** Disconnect the panel's agents and release its card state after the window is closed. */
-void zist_close_agent_panel(Zist_AgentPanel *panel);
+/** Locate the installed CLIs and connect to each one for its account, models, and usage. Safe to call again. */
+void zist_agent_panel_start(Zist_AgentPanel *panel);
+
+/** Draw one card per supported CLI in the current builder. Call from a builder owned by zist_agent_panel_set_view. */
+void zist_agent_panel_draw(Zist_AgentPanel *panel);
+
+/** Choose the div that is rebuilt whenever a card's state changes. */
+void zist_agent_panel_set_view(Zist_AgentPanel *panel, Ca_Div *view);
+
+/** Report whether a CLI is still connecting or fetching usage, so the owner keeps frames coming. */
+bool zist_agent_panel_pending(const Zist_AgentPanel *panel);
+
+/** Disconnect every CLI. Call before the Causality instance is destroyed. */
+void zist_agent_panel_close(Zist_AgentPanel *panel);
+
+/** Release the panel after zist_agent_panel_close. */
+void zist_agent_panel_destroy(Zist_AgentPanel *panel);
+
+extern const char zist_agent_panel_css[];

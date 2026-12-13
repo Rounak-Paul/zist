@@ -19,6 +19,8 @@ typedef struct {
     void (*project_changed)(const char *root, void *context);
     /** Bring the active flow's graph into view. */
     void (*show_graph)(void *context);
+    /** Open the settings page. */
+    void (*show_settings)(void *context);
     void *context;
 } Zist_NavigationCallbacks;
 

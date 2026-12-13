@@ -12,6 +12,9 @@
 #include "navigation.h"
 #include "project.h"
 #include "runner.h"
+#include "settings.h"
+#include "settings_page.h"
+#include "agent_panel.h"
 #include "theme.h"
 #include "workflow.h"
 
@@ -57,12 +60,12 @@ static const char editor_css[] =
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
-enum { PAGE_CHAT, PAGE_GRAPH };
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 23 };
+enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS };
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 25 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
 typedef enum {
-    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_NAVIGATION
+    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_SETTINGS, COMMAND_NAVIGATION
 } EditorCommand;
 
 #ifdef __APPLE__
@@ -72,6 +75,7 @@ typedef enum {
 #endif
 enum { REFIT_FRAMES = 3 };
 static const uint64_t save_delay_ns = 400000000ULL;
+static const uint64_t settings_delay_ns = 60000000ULL;
 
 static const Zist_NodeKind toolbar_kinds[] = {ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT};
 static const char *const toolbar_labels[] = {
@@ -89,6 +93,9 @@ struct Zist_Editor {
     Ca_Window *window;
     Ca_Stylesheet *style;
     Zist_Workflow workflow;
+    Zist_Settings settings;
+    Zist_SettingsPage *settings_page;
+    uint64_t settings_due;
     Ca_NodeGraph graph;
     Zist_Dialogs *dialogs;
     Zist_Navigation *navigation;
@@ -112,6 +119,9 @@ struct Zist_Editor {
         Zist_NavigationCommand navigation;
     } menu_actions[MENU_ITEM_COUNT];
 };
+
+static Ca_Stylesheet *parse_styles(const Zist_Settings *settings);
+static void show_settings(void *context);
 
 /** Update the graph toolbar and footer from the current model, selection, and run. */
 static void update_controls(Zist_Editor *editor)
@@ -359,7 +369,11 @@ static uint32_t state_color(Zist_StepState state, float pulse)
 static const char *node_badge(const Zist_WorkflowNode *node)
 {
     switch (node->type->kind) {
-    case ZIST_NODE_AGENT: return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX" : "CLAUDE";
+    case ZIST_NODE_AGENT:
+        if (node->agent.auto_approve && node->agent.access != ZIST_ACCESS_READ) {
+            return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX · AUTO" : "CLAUDE · AUTO";
+        }
+        return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX" : "CLAUDE";
     case ZIST_NODE_DOCUMENT: return "DOC";
     case ZIST_NODE_SKILL: return "SKILL";
     default: return NULL;
@@ -596,6 +610,10 @@ static void editor_key(const Ca_Event *event, void *context)
             zist_navigation_command(editor->navigation, ZIST_NAV_SHOW_FLOWS);
             return;
         }
+        if (key == CA_KEY_COMMA) {
+            show_settings(editor);
+            return;
+        }
         if (key == CA_KEY_1 || key == CA_KEY_2) {
             zist_file_workspace_show_page(editor->files, key == CA_KEY_1 ? PAGE_CHAT : PAGE_GRAPH);
             return;
@@ -700,6 +718,9 @@ static void menu_selected(void *context)
         zist_file_workspace_show_page(editor->files, PAGE_GRAPH);
         toggle_inspector(NULL, editor);
         break;
+    case COMMAND_SETTINGS:
+        show_settings(editor);
+        break;
     case COMMAND_NAVIGATION:
         zist_navigation_command(editor->navigation, action->navigation);
         break;
@@ -739,6 +760,8 @@ static void install_menus(Zist_Editor *editor)
         {2, SHORTCUT("Toggle sidebar", "B"), COMMAND_SIDEBAR, 0},
         {2, "Toggle inspector", COMMAND_INSPECTOR, 0},
         {2, "Fit graph", COMMAND_FIT, 0},
+        {2, NULL, 0, 0},
+        {2, SHORTCUT("Settings…", ","), COMMAND_SETTINGS, 0},
     };
     _Static_assert(sizeof(entries) / sizeof(entries[0]) == MENU_ITEM_COUNT, "Menu storage must match its entries");
     static const char *const titles[MENU_COUNT] = {"Project", "Flow", "View"};
@@ -770,6 +793,42 @@ static void run_event(const Zist_RunEvent *event, void *context)
         if (editor->inspector) zist_graph_inspector_refresh(editor->inspector);
         update_controls(editor);
     }
+}
+
+/** Re-parse the stylesheet with the current appearance settings and redraw what depends on them. */
+static void apply_settings(Zist_Editor *editor)
+{
+    editor->settings_due = 0;
+    zist_settings_clamp(&editor->settings);
+    zist_settings_save(&editor->settings);
+    zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+    Ca_Stylesheet *style = parse_styles(&editor->settings);
+    if (style) {
+        Ca_Stylesheet *previous = editor->style;
+        ca_instance_set_stylesheet(editor->instance, style);
+        editor->style = style;
+        ca_css_destroy(previous);
+    }
+    zist_chat_settings_changed(editor->chat);
+    zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
+                                  editor->settings.doc_line);
+    ca_div_invalidate(editor->canvas);
+}
+
+/** Apply a settings change shortly after the last one, so dragging a slider does not re-style every frame. */
+static void settings_edited(void *context)
+{
+    Zist_Editor *editor = context;
+    editor->settings_due = uv_hrtime() + settings_delay_ns;
+    ca_instance_request_frame_after(editor->instance, 0.07);
+}
+
+/** Show the settings page in a tab of its own. */
+static void show_settings(void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_show_page(editor->files, PAGE_SETTINGS);
+    zist_settings_page_shown(editor->settings_page);
 }
 
 /** Build the graph page: toolbar, canvas host, inspector panel, and footer. */
@@ -840,23 +899,32 @@ static bool build_shell(Zist_Editor *editor)
     editor->workspace = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-workspace"});
     Ca_Div *tabs = ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tabs"});
     ca_div_end();
-    editor->chat = zist_chat_mount(editor->window, editor->runner, &editor->workflow, &(Zist_ChatCallbacks){
+    editor->chat = zist_chat_mount(editor->window, editor->runner, &editor->workflow, &editor->settings, &(Zist_ChatCallbacks){
         .open_link = open_chat_link, .open_flows = chat_flow_clicked, .context = editor,
     });
     build_graph_page(editor);
-    if (editor->chat) {
+    editor->settings_page = zist_settings_page_mount(&editor->settings, &(Zist_SettingsCallbacks){
+        .changed = settings_edited, .context = editor,
+    });
+    if (editor->chat && editor->settings_page) {
         const Zist_WorkspacePage pages[] = {
             [PAGE_CHAT] = {.label = CA_ICON_NF_COD_COMMENT_DISCUSSION "  Chat", .div = zist_chat_page(editor->chat)},
             [PAGE_GRAPH] = {.label = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph", .div = editor->graph_page},
+            [PAGE_SETTINGS] = {.label = CA_ICON_NF_COD_SETTINGS_GEAR "  Settings",
+                               .div = zist_settings_page_div(editor->settings_page), .transient = true},
         };
-        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 2, tabs,
+        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 3, tabs,
                                                   add_open_file, editor);
+        if (editor->files) {
+            zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
+                                          editor->settings.doc_line);
+        }
     }
     ca_div_end();
     ca_split_end();
     ca_ui_end();
     if (editor->inspector) zist_graph_inspector_set_flow(editor->inspector, editor->flow);
-    return navigation_mounted && editor->chat && editor->files && editor->inspector;
+    return navigation_mounted && editor->chat && editor->files && editor->inspector && editor->settings_page;
 }
 
 /** Close the project picker when its owning editor window closes. */
@@ -867,23 +935,29 @@ static void editor_window_closed(const Ca_Event *event, void *context)
 }
 
 /** Parse the shared stylesheet from every module's rules, theme first. */
-static Ca_Stylesheet *parse_styles(void)
+static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
 {
     const char *const sheets[] = {
         zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
-        zist_markdown_css, zist_chat_css, zist_dialog_css,
+        zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
     };
-    size_t size = 1;
+    char *preferences = zist_settings_css(settings);
+    if (!preferences) return NULL;
+    size_t size = strlen(preferences) + 1;
     for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) size += strlen(sheets[i]);
     char *style = malloc(size);
-    if (!style) return NULL;
+    if (!style) {
+        free(preferences);
+        return NULL;
+    }
     char *end = style;
     for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) {
         size_t length = strlen(sheets[i]);
         memcpy(end, sheets[i], length);
         end += length;
     }
-    *end = '\0';
+    strcpy(end, preferences);
+    free(preferences);
     Ca_Stylesheet *parsed = ca_css_parse(style);
     free(style);
     return parsed;
@@ -896,8 +970,10 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     editor->instance = instance;
     editor->window = window;
     zist_workflow_init(&editor->workflow);
+    zist_settings_load(&editor->settings);
     editor->runner = zist_runner_create();
-    editor->style = parse_styles();
+    if (editor->runner) zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+    editor->style = parse_styles(&editor->settings);
     if (!editor->runner || !editor->style || !ca_node_graph_init(&editor->graph) ||
         !zist_runner_observe(editor->runner, run_event, editor)) {
         zist_editor_destroy(editor);
@@ -915,7 +991,7 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     }
     editor->navigation = zist_navigation_create(instance, editor->dialogs, directory, editor->flows, &(Zist_NavigationCallbacks){
         .add_document = add_document_node, .document_removed = forget_workspace_file, .open_file = open_workspace_file,
-        .project_changed = project_changed, .show_graph = show_graph, .context = editor,
+        .project_changed = project_changed, .show_graph = show_graph, .show_settings = show_settings, .context = editor,
     });
     if (!editor->navigation || !open_project(editor, zist_navigation_root(editor->navigation))) {
         zist_editor_destroy(editor);
@@ -963,6 +1039,8 @@ void zist_editor_tick(Zist_Editor *editor)
     bool pending = zist_runner_tick(editor->runner);
     bool loading = zist_chat_tick(editor->chat);
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
+    if (editor->settings_due && uv_hrtime() >= editor->settings_due) apply_settings(editor);
+    if (zist_settings_page_pending(editor->settings_page)) ca_instance_request_frame_after(editor->instance, 0.1);
     if (zist_runner_busy(editor->runner)) {
         ca_div_invalidate(editor->canvas);
         ca_instance_request_frame_after(editor->instance, 1.0 / 30.0);
@@ -979,6 +1057,8 @@ void zist_editor_close(Zist_Editor *editor)
         editor->closing = true;
         ca_instance_set_file_drop_handler(editor->instance, NULL, NULL);
         zist_chat_close(editor->chat);
+        if (editor->settings_due) apply_settings(editor);
+        zist_settings_page_close(editor->settings_page);
         save_workflow(editor);
         zist_dialogs_close(editor->dialogs);
         zist_navigation_close_picker(editor->navigation);

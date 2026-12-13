@@ -9,8 +9,9 @@ typedef enum {
     ZIST_RUN_STARTED,        /* text: the user's message, attachments. */
     ZIST_RUN_STEP_STARTED,   /* node, title, provider. */
     ZIST_RUN_STEP_TEXT,      /* node, text: streamed reply delta. */
-    ZIST_RUN_STEP_ACTIVITY,  /* node, id, text: tool or item kind, detail, success: completed. */
-    ZIST_RUN_STEP_APPROVAL,  /* node, id, text: tool, detail. */
+    ZIST_RUN_STEP_THINKING,  /* node, text: streamed reasoning delta. */
+    ZIST_RUN_STEP_ACTIVITY,  /* node, id; started: text (tool), detail (input); success: finished, detail (output), error. */
+    ZIST_RUN_STEP_APPROVAL,  /* node, id, text: tool, detail, success: allowed automatically. */
     ZIST_RUN_STEP_FINISHED,  /* node, success, text: failure reason, usage. */
     ZIST_RUN_NOTICE,         /* node, title, text: a step that was skipped or could not be prepared. */
     ZIST_RUN_FINISHED,       /* success, text: failure reason. */
@@ -31,7 +32,7 @@ typedef struct {
     Zist_RunEventType type;
     const char *node, *title, *id, *text, *detail;
     Zist_AgentProvider provider;
-    bool success;
+    bool success, error;
     Zist_AgentUsage usage;
     const Zist_Attachment *attachments;
     size_t attachment_count;
@@ -67,6 +68,9 @@ bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const
 
 /** Interrupt running agents and skip steps that have not started. */
 void zist_runner_stop(Zist_Runner *runner);
+
+/** Allow every agent's edit and command requests without asking, whatever each node is set to. */
+void zist_runner_set_auto_approve(Zist_Runner *runner, bool enabled);
 
 /** Answer an agent's approval request. */
 bool zist_runner_approve(Zist_Runner *runner, const char *node, const char *id, bool allow);

@@ -13,6 +13,7 @@ typedef enum {
     ZIST_AGENT_SESSION,
     ZIST_AGENT_READY,
     ZIST_AGENT_TEXT,
+    ZIST_AGENT_THINKING,
     ZIST_AGENT_ACTIVITY,
     ZIST_AGENT_APPROVAL,
     ZIST_AGENT_USAGE,
@@ -64,13 +65,20 @@ typedef struct {
     double extra_usage_percent, spent_minor, monthly_limit_minor;  /* NaN when unavailable. */
 } Zist_AgentAllowance;
 
-/** Event strings are UTF-8 and borrowed for the duration of the observer call. */
+/**
+ * Event strings are UTF-8 and borrowed for the duration of the observer call.
+ *
+ * TEXT and THINKING carry reply and reasoning deltas in `text`, in the order the model produced them.
+ * ACTIVITY reports one tool call twice, keyed by `id`: first with success false (`text` names the tool and `detail`
+ * summarizes its input), then with success true (`error` set when it failed, `detail` its output, if any).
+ */
 typedef struct {
     Zist_AgentEventType type;
     const char *id;
     const char *text;
     const char *detail;
     bool success;
+    bool error;  /* A finished tool call that failed (ACTIVITY with success set). */
     Zist_AgentUsage usage;
     Zist_AgentQuota quota;
     Zist_AgentAllowance allowance;

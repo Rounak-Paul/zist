@@ -23,6 +23,9 @@ bool zist_document_editor_mount(Zist_DocumentEditor *editor);
 /** Report whether the embedded editor can receive messages. */
 bool zist_document_editor_ready(const Zist_DocumentEditor *editor);
 
+/** Set the text column's width, the text size, and the line height as a percent of it. Applies once the editor is ready. */
+void zist_document_editor_set_style(Zist_DocumentEditor *editor, int width, int font, int line_percent);
+
 /** Open or restore a document, using its filename to choose syntax highlighting. */
 bool zist_document_editor_open(Zist_DocumentEditor *editor, uint32_t id, const char *filename,
                                const char *text, bool markdown, bool read_only);
