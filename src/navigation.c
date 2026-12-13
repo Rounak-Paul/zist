@@ -776,7 +776,7 @@ static void export_folder_chosen(const char *const *paths, size_t count, void *c
         snprintf(message, sizeof(message), "Exported “%s”", navigation->transfer);
         zist_dialog_show(navigation->dialogs, &(Zist_DialogDesc){
             .title = "Export flow", .heading = message,
-            .message = "The flow was saved as a folder. Import it on another machine, or share the folder.",
+            .message = "The flow was saved as one compressed .zf file. Share it, then import it on any machine.",
             .detail = exported, .confirm = "OK"});
         navigation->status = NULL;
     } else {
@@ -787,8 +787,8 @@ static void export_folder_chosen(const char *const *paths, size_t count, void *c
     invalidate(navigation);
 }
 
-/** Import the flow folder the user chose and select it. */
-static void import_folder_chosen(const char *const *paths, size_t count, void *context)
+/** Import the flow file the user chose and select it. */
+static void import_file_chosen(const char *const *paths, size_t count, void *context)
 {
     Zist_Navigation *navigation = context;
     if (navigation->closed || count == 0) return;
@@ -825,19 +825,25 @@ static void export_clicked(Ca_Button *button, void *context)
     Zist_Navigation *navigation = context;
     const Zist_FlowInfo *info = shown_flow(navigation);
     if (!info || !replace_text(&navigation->transfer, info->name)) return;
-    if (!choose_transfer_folder(navigation, "Export flow to folder", "Export here", export_folder_chosen)) {
+    if (!choose_transfer_folder(navigation, "Export flow: choose where to save the .zf file", "Save here", export_folder_chosen)) {
         navigation->status = "Could not open the folder picker";
         invalidate(navigation);
     }
 }
 
-/** Choose the folder of a flow to import. */
+/** Choose the .zf file of a flow to import. */
 static void import_clicked(Ca_Button *button, void *context)
 {
     (void)button;
     Zist_Navigation *navigation = context;
-    if (!choose_transfer_folder(navigation, "Import flow: choose its folder", "Import", import_folder_chosen)) {
-        navigation->status = "Could not open the folder picker";
+    static const char *const extensions[] = {"zf"};
+    static const Ca_FileFilter filters[] = {{"Zist flow (.zf)", extensions, 1}, {"All files", NULL, 0}};
+    if (!navigation->picker) navigation->picker = ca_file_browser_create(navigation->instance);
+    if (!navigation->picker || !ca_file_browser_show(navigation->picker, &(Ca_FileBrowserDesc){
+            .mode = CA_FILE_BROWSER_OPEN_FILES, .title = "Import flow", .confirm_label = "Import",
+            .initial_path = navigation->project.root, .filters = filters, .filter_count = 2,
+            .on_confirm = import_file_chosen, .user_data = navigation})) {
+        navigation->status = "Could not open the file picker";
         invalidate(navigation);
     }
 }
@@ -953,7 +959,7 @@ static void build_flow_card(Ca_Div *div, void *context)
     ca_div_end();
     icon_button(CA_ICON_NF_COD_EDIT, "Rename", "zist-button icon", rename_clicked, navigation);
     icon_button(CA_ICON_NF_COD_COPY, "Duplicate", "zist-button icon", duplicate_clicked, navigation);
-    icon_button(CA_ICON_NF_COD_EXPORT, "Export to a folder", "zist-button icon", export_clicked, navigation);
+    icon_button(CA_ICON_NF_COD_EXPORT, "Export as a .zf file", "zist-button icon", export_clicked, navigation);
     icon_button(CA_ICON_NF_COD_TRASH, "Move to trash", "zist-button icon danger", delete_clicked, navigation);
     ca_div_end();
     ca_div_end();
@@ -1008,7 +1014,7 @@ static void draw_header(Zist_Navigation *navigation)
     ca_text(&(Ca_TextDesc){.text = tab_titles[tab], .style = "zist-nav-title"});
     if (tab == TAB_FLOWS) {
         icon_button(CA_ICON_NF_COD_ADD, "New flow", "zist-button icon", new_flow_clicked, navigation);
-        icon_button(CA_ICON_NF_COD_FOLDER_OPENED, "Import a flow from a folder", "zist-button icon", import_clicked,
+        icon_button(CA_ICON_NF_COD_FOLDER_OPENED, "Import a flow from a .zf file", "zist-button icon", import_clicked,
                     navigation);
     }
     icon_button(CA_ICON_NF_COD_REFRESH, "Refresh", "zist-button icon", refresh_clicked, navigation);

@@ -4,6 +4,7 @@ project(zist LANGUAGES C CXX)
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/causality/vendors/glfw/CMakeLists.txt" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/libuv/CMakeLists.txt" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/yyjson/CMakeLists.txt" OR
+   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/miniz/CMakeLists.txt" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/md4c/src/md4c.c" OR
    NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendors/stb/stb_image.h")
     message(FATAL_ERROR "Initialize dependencies with git submodule update --init --recursive")
@@ -52,6 +53,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 add_subdirectory(vendors/libuv EXCLUDE_FROM_ALL)
 add_subdirectory(vendors/yyjson EXCLUDE_FROM_ALL)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+add_subdirectory(vendors/miniz EXCLUDE_FROM_ALL)
 add_library(zist_md4c STATIC vendors/md4c/src/md4c.c vendors/md4c/src/entity.c)
 target_include_directories(zist_md4c PUBLIC vendors/md4c/src)
 set(editor_page "${CMAKE_CURRENT_BINARY_DIR}/editor_page.h")
@@ -113,7 +118,7 @@ set_target_properties(zist PROPERTIES
 )
 target_include_directories(zist PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(zist SYSTEM PRIVATE vendors/stb)
-target_link_libraries(zist PRIVATE causality uv_a yyjson zist_md4c)
+target_link_libraries(zist PRIVATE causality uv_a yyjson miniz zist_md4c)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # C17 disables glibc's default extensions, including libuv's pthread types
     # and the file mode constants used by the project and attachment code.

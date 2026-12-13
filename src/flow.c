@@ -1,8 +1,10 @@
 #include "flow.h"
 #include "agent_discovery.h"
 
+#include <miniz.h>
 #include <uv.h>
 #include <yyjson.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,12 @@
 #endif
 
 enum { COPY_DEPTH_LIMIT = 16, SUMMARY_LIMIT = 256, COPY_SUFFIX_LIMIT = 99 };
+/* Bounds on an exported flow archive, so a hostile or damaged file cannot exhaust memory or disk. */
+enum {
+    ARCHIVE_ENTRY_LIMIT = 4000, ARCHIVE_PATH_LIMIT = 240,
+    ARCHIVE_FILE_LIMIT = 8 * 1024 * 1024, ARCHIVE_TOTAL_LIMIT = 64 * 1024 * 1024,
+    ARCHIVE_SIZE_LIMIT = 48 * 1024 * 1024
+};
 static const char default_name[] = "Default";
 static const char state_file[] = ".zist/state.json";
 static const char flow_extension[] = ".zf";
@@ -732,6 +740,124 @@ static char *make_staging(const char *parent, const char *prefix)
     return staging;
 }
 
+/** Return the first of "<stem><extension>", "<stem> 2<extension>"... that names no entry in parent, or NULL. */
+static char *unused_file_name(const char *parent, const char *stem, const char *extension)
+{
+    for (int number = 1; number <= COPY_SUFFIX_LIMIT; ++number) {
+        char suffix[16] = "";
+        if (number > 1) snprintf(suffix, sizeof(suffix), " %d", number);
+        size_t size = strlen(stem) + strlen(suffix) + strlen(extension) + 1;
+        char *file = malloc(size);
+        if (!file) return NULL;
+        snprintf(file, size, "%s%s%s", stem, suffix, extension);
+        char *path = join(parent, file);
+        bool taken = !path || exists(path);
+        free(path);
+        if (!taken) return file;
+        free(file);
+    }
+    return NULL;
+}
+
+/** Read a whole regular file of at most limit bytes into an owned buffer with a trailing NUL, or NULL. */
+static char *read_file(const char *path, size_t limit, size_t *size)
+{
+    uv_fs_t request;
+    int file = (int)uv_fs_open(NULL, &request, path, UV_FS_O_RDONLY, 0, NULL);
+    uv_fs_req_cleanup(&request);
+    if (file < 0) return NULL;
+    char *data = NULL;
+    size_t length = 0, capacity = 0;
+    for (;;) {
+        if (length == capacity) {
+            capacity = capacity ? capacity * 2 : 16384;
+            if (capacity > limit + 1) capacity = limit + 1;
+            if (length == capacity) break;
+            char *grown = realloc(data, capacity + 1);
+            if (!grown) break;
+            data = grown;
+        }
+        uv_buf_t buffer = uv_buf_init(data + length, (unsigned)(capacity - length));
+        int count = (int)uv_fs_read(NULL, &request, file, &buffer, 1, -1, NULL);
+        uv_fs_req_cleanup(&request);
+        if (count < 0) break;
+        if (count == 0) {
+            uv_fs_close(NULL, &request, file, NULL);
+            uv_fs_req_cleanup(&request);
+            if (length > limit) break;
+            data[length] = '\0';
+            *size = length;
+            return data;
+        }
+        length += (size_t)count;
+    }
+    uv_fs_close(NULL, &request, file, NULL);
+    uv_fs_req_cleanup(&request);
+    free(data);
+    return NULL;
+}
+
+/** Create a new file with the given bytes. Fails when the file exists. */
+static bool write_file(const char *path, const void *data, size_t size)
+{
+    uv_fs_t request;
+    int file = (int)uv_fs_open(NULL, &request, path, UV_FS_O_WRONLY | UV_FS_O_CREAT | UV_FS_O_EXCL, 0644, NULL);
+    uv_fs_req_cleanup(&request);
+    if (file < 0) return false;
+    bool written = true;
+    for (size_t done = 0; written && done < size;) {
+        size_t chunk = size - done < 1u << 20 ? size - done : 1u << 20;
+        uv_buf_t buffer = uv_buf_init((char *)data + done, (unsigned)chunk);
+        int count = (int)uv_fs_write(NULL, &request, file, &buffer, 1, -1, NULL);
+        uv_fs_req_cleanup(&request);
+        written = count > 0;
+        if (written) done += (size_t)count;
+    }
+    uv_fs_close(NULL, &request, file, NULL);
+    uv_fs_req_cleanup(&request);
+    return written;
+}
+
+/** Add every regular file under directory to the archive, named prefix + relative path. Links are skipped. */
+static bool archive_tree(mz_zip_archive *zip, const char *directory, const char *prefix, unsigned depth)
+{
+    if (depth >= COPY_DEPTH_LIMIT) return false;
+    uv_fs_t request;
+    if (uv_fs_scandir(NULL, &request, directory, 0, NULL) < 0) {
+        uv_fs_req_cleanup(&request);
+        return false;
+    }
+    bool added = true;
+    uv_dirent_t entry;
+    while (added && uv_fs_scandir_next(&request, &entry) != UV_EOF) {
+        char *path = join(directory, entry.name);
+        size_t name_size = strlen(prefix) + strlen(entry.name) + 2;
+        char *name = malloc(name_size);
+        if (!path || !name) {
+            added = false;
+        } else {
+            snprintf(name, name_size, "%s%s", prefix, entry.name);
+            uv_fs_t stat;
+            uint64_t type = 0;
+            if (uv_fs_lstat(NULL, &stat, path, NULL) >= 0) type = stat.statbuf.st_mode & MODE_TYPE;
+            uv_fs_req_cleanup(&stat);
+            if (type == MODE_DIRECTORY) {
+                strcat(name, "/");
+                added = archive_tree(zip, path, name, depth + 1);
+            } else if (type == MODE_FILE) {
+                size_t size = 0;
+                char *data = read_file(path, ARCHIVE_FILE_LIMIT, &size);
+                added = data && mz_zip_writer_add_mem(zip, name, data, size, MZ_DEFAULT_LEVEL);
+                free(data);
+            }
+        }
+        free(path);
+        free(name);
+    }
+    uv_fs_req_cleanup(&request);
+    return added;
+}
+
 char *zist_flows_export(Zist_FlowStore *store, const char *name, const char *directory, const char **error)
 {
     *error = "Could not export the flow";
@@ -745,22 +871,33 @@ char *zist_flows_export(Zist_FlowStore *store, const char *name, const char *dir
     }
     emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
     char *source = join(store->flows.root, name);
-    char *chosen = unused_name(directory, name);
-    char *staging = source && chosen ? make_staging(directory, ".zist-export-") : NULL;
-    char *target = chosen ? join(directory, chosen) : NULL;
+    char *file = unused_file_name(directory, name, flow_extension);
+    char *target = file ? join(directory, file) : NULL;
+    size_t partial_size = target ? strlen(target) + sizeof(".partial") : 0;
+    char *partial = partial_size ? malloc(partial_size) : NULL;
     char *exported = NULL;
-    if (staging && target) {
-        if (copy_tree(source, staging, 0) && (!strcmp(chosen, name) || rename_document(staging, name, chosen) >= 0) &&
-            !exists(target) && move_path(staging, target) >= 0) {
+    mz_zip_archive zip;
+    memset(&zip, 0, sizeof(zip));
+    if (partial && source && mz_zip_writer_init_heap(&zip, 0, 65536)) {
+        snprintf(partial, partial_size, "%s.partial", target);
+        void *bytes = NULL;
+        size_t size = 0;
+        uv_fs_t unlink;
+        uv_fs_unlink(NULL, &unlink, partial, NULL);
+        uv_fs_req_cleanup(&unlink);
+        if (archive_tree(&zip, source, "", 0) && mz_zip_writer_finalize_heap_archive(&zip, &bytes, &size) &&
+            write_file(partial, bytes, size) && !exists(target) && move_path(partial, target) >= 0) {
             exported = target;
             target = NULL;
         } else {
-            remove_tree(staging, 0);
+            uv_fs_unlink(NULL, &unlink, partial, NULL);
+            uv_fs_req_cleanup(&unlink);
         }
+        mz_zip_writer_end(&zip);
     }
     free(source);
-    free(chosen);
-    free(staging);
+    free(file);
+    free(partial);
     free(target);
     if (exported) *error = NULL;
     return exported;
@@ -821,13 +958,10 @@ static char *find_flow_stem(const char *directory, const char **error)
     return stem;
 }
 
-char *zist_flows_import(Zist_FlowStore *store, const char *directory, const char **error)
+/** Import a flow from an unpacked folder: one "<Name>.zf" plus optional instructions/ and skills/. */
+static char *import_folder(Zist_FlowStore *store, const char *directory, const char **error)
 {
     *error = "Could not import the flow";
-    if (!directory || !is_directory(directory)) {
-        *error = "Choose the folder of an exported flow";
-        return NULL;
-    }
     char *stem = find_flow_stem(directory, error);
     if (!stem) return NULL;
     char *created = NULL;
@@ -887,6 +1021,184 @@ done:
     free(target);
     free(staging);
     return created;
+}
+
+/** Report whether an archive path is inside the instructions or skills library. */
+static bool library_path(const char *path)
+{
+    return !strncmp(path, "instructions/", 13) || !strncmp(path, "skills/", 7);
+}
+
+/** Report whether an archive entry name stays inside the flow folder: relative, no "..", no empty or odd parts. */
+static bool safe_entry(const char *path)
+{
+    size_t length = strlen(path);
+    if (!length || length > ARCHIVE_PATH_LIMIT || path[0] == '/') return false;
+    const char *part = path;
+    for (const char *c = path;; ++c) {
+        if (*c && (*c == '\\' || *c == ':' || (unsigned char)*c < 0x20)) return false;
+        if (*c == '/' || *c == '\0') {
+            size_t size = (size_t)(c - part);
+            if (!size && *c == '/' && c[1] == '\0') return true;  /* A folder entry ends in a slash. */
+            if (!size || (size == 1 && part[0] == '.') || (size == 2 && part[0] == '.' && part[1] == '.')) return false;
+            if (!*c) return true;
+            part = c + 1;
+        }
+    }
+}
+
+/** Create the folders above a relative path inside root. */
+static bool make_parents(const char *root, const char *relative)
+{
+    char *partial = copy_text(relative);
+    if (!partial) return false;
+    bool made = true;
+    for (char *c = partial; made && *c; ++c) {
+        if (*c != '/') continue;
+        *c = '\0';
+        char *folder = join(root, partial);
+        uv_fs_t request;
+        int result = folder ? (int)uv_fs_mkdir(NULL, &request, folder, 0755, NULL) : UV_ENOMEM;
+        if (folder) uv_fs_req_cleanup(&request);
+        made = result >= 0 || result == UV_EEXIST;
+        free(folder);
+        *c = '/';
+    }
+    free(partial);
+    return made;
+}
+
+/** Import a flow from a zip archive made by zist_flows_export. */
+static char *import_archive(Zist_FlowStore *store, const char *path, const char **error)
+{
+    *error = "Could not import the flow";
+    size_t size = 0;
+    char *data = read_file(path, ARCHIVE_SIZE_LIMIT, &size);
+    mz_zip_archive zip;
+    memset(&zip, 0, sizeof(zip));
+    if (!data || !mz_zip_reader_init_mem(&zip, data, size, 0)) {
+        *error = data ? "This is not a Zist flow file" : "Could not read this file";
+        free(data);
+        return NULL;
+    }
+    char *created = NULL, *stem = NULL, *json = NULL, *name = NULL, *target = NULL, *staging = NULL;
+    unsigned count = mz_zip_reader_get_num_files(&zip);
+    unsigned document = UINT32_MAX;
+    uint64_t total = 0;
+    bool valid = count && count <= ARCHIVE_ENTRY_LIMIT;
+    size_t extension = strlen(flow_extension);
+    for (unsigned i = 0; valid && i < count; ++i) {
+        mz_zip_archive_file_stat stat;
+        valid = mz_zip_reader_file_stat(&zip, i, &stat) && !stat.m_is_encrypted && safe_entry(stat.m_filename);
+        if (!valid) break;
+        size_t length = strlen(stat.m_filename);
+        if (stat.m_is_directory || stat.m_filename[length - 1] == '/') continue;
+        bool top = !strchr(stat.m_filename, '/');
+        if (!top && !library_path(stat.m_filename)) continue;
+        valid = stat.m_uncomp_size <= ARCHIVE_FILE_LIMIT && (total += stat.m_uncomp_size) <= ARCHIVE_TOTAL_LIMIT;
+        if (valid && top && length > extension && !strcmp(stat.m_filename + length - extension, flow_extension)) {
+            if (document != UINT32_MAX) {
+                *error = "This file holds more than one flow";
+                goto done;
+            }
+            document = i;
+            stem = malloc(length - extension + 1);
+            if (stem) {
+                memcpy(stem, stat.m_filename, length - extension);
+                stem[length - extension] = '\0';
+            }
+        }
+    }
+    if (!valid) {
+        *error = "This is not a valid Zist flow file";
+        goto done;
+    }
+    if (document == UINT32_MAX || !stem) {
+        *error = "No flow was found in this file";
+        goto done;
+    }
+    if (!valid_flow_name(stem)) {
+        *error = "The flow's name is not a valid flow name";
+        goto done;
+    }
+    size_t json_size = 0;
+    json = mz_zip_reader_extract_to_heap(&zip, document, &json_size, 0);
+    Zist_Workflow workflow;
+    zist_workflow_init(&workflow);
+    bool readable = json && !memchr(json, '\0', json_size) && json_size < ARCHIVE_FILE_LIMIT;
+    if (readable) {
+        char *terminated = realloc(json, json_size + 1);
+        if (terminated) {
+            json = terminated;
+            json[json_size] = '\0';
+        } else {
+            readable = false;
+        }
+    }
+    readable = readable && zist_workflow_parse(&workflow, json);
+    zist_workflow_destroy(&workflow);
+    if (!readable) {
+        *error = "This flow could not be read";
+        goto done;
+    }
+    name = unused_name(store->flows.root, stem);
+    target = name ? join(store->flows.root, name) : NULL;
+    staging = target ? make_staging(store->flows.root, ".copy-") : NULL;
+    if (!staging) goto done;
+    bool extracted = true;
+    for (unsigned i = 0; extracted && i < count; ++i) {
+        mz_zip_archive_file_stat stat;
+        extracted = mz_zip_reader_file_stat(&zip, i, &stat);
+        if (!extracted) break;
+        size_t length = strlen(stat.m_filename);
+        if (stat.m_is_directory || stat.m_filename[length - 1] == '/') continue;
+        if (i != document && !library_path(stat.m_filename)) continue;
+        size_t bytes = 0;
+        void *contents = mz_zip_reader_extract_to_heap(&zip, i, &bytes, 0);
+        char *file = join(staging, stat.m_filename);
+        extracted = contents && file && make_parents(staging, stat.m_filename) && write_file(file, contents, bytes);
+        free(contents);
+        free(file);
+    }
+    static const char *const libraries[] = {"instructions", "skills"};
+    for (size_t i = 0; extracted && i < 2; ++i) {
+        char *folder = join(staging, libraries[i]);
+        uv_fs_t step;
+        int result = folder ? (int)uv_fs_mkdir(NULL, &step, folder, 0755, NULL) : UV_ENOMEM;
+        if (folder) uv_fs_req_cleanup(&step);
+        extracted = result >= 0 || result == UV_EEXIST;
+        free(folder);
+    }
+    if (extracted && (!strcmp(stem, name) || rename_document(staging, stem, name) >= 0) && !exists(target) &&
+        move_path(staging, target) >= 0) {
+        created = name;
+        name = NULL;
+        *error = NULL;
+        scan(store);
+        emit(store, ZIST_FLOWS_CHANGED, created, NULL);
+    } else {
+        remove_tree(staging, 0);
+    }
+done:
+    mz_zip_reader_end(&zip);
+    free(data);
+    free(stem);
+    free(json);
+    free(name);
+    free(target);
+    free(staging);
+    return created;
+}
+
+char *zist_flows_import(Zist_FlowStore *store, const char *path, const char **error)
+{
+    *error = "Could not import the flow";
+    if (path && is_directory(path)) return import_folder(store, path, error);
+    if (!path || !is_file(path)) {
+        *error = "Choose a flow file (.zf) to import";
+        return NULL;
+    }
+    return import_archive(store, path, error);
 }
 
 /**

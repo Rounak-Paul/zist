@@ -15,3 +15,6 @@
 	path = vendors/stb
 	url = https://github.com/Rounak-Paul/stb.git
 	branch = master
+[submodule "vendors/miniz"]
+	path = vendors/miniz
+	url = https://github.com/richgel999/miniz.git
