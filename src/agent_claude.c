@@ -326,6 +326,7 @@ static void initialized(Zist_Agent *agent, yyjson_val *response)
         zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_MODEL,
             .id = zist_json_str(model, "value"), .text = zist_json_str(model, "displayName")});
     }
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_MODELS_END});
     zist_agent_ready(agent);
     ClaudeState *state = agent->driver_state;
     if (state->usage_report && !refresh(agent)) {

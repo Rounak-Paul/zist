@@ -10,6 +10,7 @@ typedef struct Zist_AgentDriver Zist_AgentDriver;
 typedef enum {
     ZIST_AGENT_ACCOUNT,
     ZIST_AGENT_MODEL,
+    ZIST_AGENT_MODELS_END,  /* Every ZIST_AGENT_MODEL of this session has been published. */
     ZIST_AGENT_SESSION,
     ZIST_AGENT_READY,
     ZIST_AGENT_TEXT,

@@ -9,6 +9,7 @@
 #include "dialog.h"
 #include "graph_inspector.h"
 #include "markdown.h"
+#include "model_catalog.h"
 #include "navigation.h"
 #include "project.h"
 #include "runner.h"
@@ -106,6 +107,7 @@ struct Zist_Editor {
     Zist_FlowStore *flows;
     Ca_Div *workspace, *graph_page, *canvas;
     Zist_GraphInspector *inspector;
+    Zist_ModelCatalog *models;
     Ca_Label *count, *hint;
     Ca_Button *add_buttons[TOOLBAR_COUNT], *remove_button, *fit_button, *inspector_button;
     const char *save_error;
@@ -564,6 +566,14 @@ static void toggle_inspector(Ca_Button *button, void *context)
     update_controls(editor);
 }
 
+/** Fill the inspector's model dropdown when a CLI's list arrives. */
+static void models_changed(Zist_AgentProvider provider, void *context)
+{
+    Zist_Editor *editor = context;
+    if (editor->inspector) zist_graph_inspector_models_changed(editor->inspector, provider);
+    ca_instance_request_frame_after(editor->instance, 0);
+}
+
 /** Apply an inspector request to the model, the graph selection, or the workspace. */
 static void inspector_event(const Zist_InspectorEvent *event, void *context)
 {
@@ -872,7 +882,8 @@ static void build_graph_page(Zist_Editor *editor)
     ca_div_begin(&(Ca_DivDesc){.style = "zist-graph-body"});
     editor->canvas = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-canvas-host"});
     ca_div_end();
-    editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, inspector_event, editor);
+    editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, editor->models, inspector_event,
+                                                   editor);
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
     editor->count = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-count"});
@@ -985,7 +996,8 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         return NULL;
     }
     editor->dialogs = zist_dialogs_create(instance);
-    if (!editor->dialogs) {
+    editor->models = zist_model_catalog_create(models_changed, editor);
+    if (!editor->dialogs || !editor->models) {
         zist_editor_destroy(editor);
         return NULL;
     }
@@ -1040,7 +1052,8 @@ void zist_editor_tick(Zist_Editor *editor)
     bool loading = zist_chat_tick(editor->chat);
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
     if (editor->settings_due && uv_hrtime() >= editor->settings_due) apply_settings(editor);
-    if (zist_settings_page_pending(editor->settings_page)) ca_instance_request_frame_after(editor->instance, 0.1);
+    bool listing = zist_model_catalog_tick(editor->models);
+    if (listing || zist_settings_page_pending(editor->settings_page)) ca_instance_request_frame_after(editor->instance, 0.1);
     if (zist_runner_busy(editor->runner)) {
         ca_div_invalidate(editor->canvas);
         ca_instance_request_frame_after(editor->instance, 1.0 / 30.0);
@@ -1059,6 +1072,7 @@ void zist_editor_close(Zist_Editor *editor)
         zist_chat_close(editor->chat);
         if (editor->settings_due) apply_settings(editor);
         zist_settings_page_close(editor->settings_page);
+        zist_model_catalog_close(editor->models);
         save_workflow(editor);
         zist_dialogs_close(editor->dialogs);
         zist_navigation_close_picker(editor->navigation);
@@ -1074,6 +1088,7 @@ void zist_editor_destroy(Zist_Editor *editor)
 {
     if (!editor) return;
     save_workflow(editor);
+    zist_model_catalog_destroy(editor->models);
     zist_runner_destroy(editor->runner);
     zist_chat_destroy(editor->chat);
     zist_graph_inspector_destroy(editor->inspector);

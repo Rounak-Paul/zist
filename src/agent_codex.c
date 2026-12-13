@@ -24,18 +24,21 @@ enum {
     INITIALIZE = 1, ACCOUNT, MODELS, QUOTAS, THREAD, TURN, INTERRUPT
 };
 
-/** Allocate a JSON-RPC request with optional numeric ID and empty parameters. */
+/** Allocate a JSON-RPC request with an optional numeric ID. Codex rejects a request without "params", so one is
+ * always present; params receives it when the caller has fields to add. */
 static yyjson_mut_doc *request(const char *method, unsigned id, yyjson_mut_val **params)
 {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     if (!doc) return NULL;
     yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_val *object = NULL;
     if (!root || !yyjson_mut_obj_add_str(doc, root, "method", method) ||
         (id && !yyjson_mut_obj_add_uint(doc, root, "id", id)) ||
-        (params && !(*params = yyjson_mut_obj_add_obj(doc, root, "params")))) {
+        !(object = yyjson_mut_obj_add_obj(doc, root, "params"))) {
         yyjson_mut_doc_free(doc);
         return NULL;
     }
+    if (params) *params = object;
     yyjson_mut_doc_set_root(doc, root);
     return doc;
 }
@@ -494,6 +497,7 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
                 .id = zist_json_str(model, "model"), .text = zist_json_str(model, "displayName"),
                 .success = yyjson_is_true(yyjson_obj_get(model, "isDefault"))});
         }
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_MODELS_END});
         break;
     }
     case QUOTAS:

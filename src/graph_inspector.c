@@ -62,6 +62,7 @@ const char zist_graph_inspector_css[] =
     ".zist-insp-switch-row { width: 100%; gap: 8px; align-items: center; }"
     ".zist-insp-switch-label { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
     ".zist-switch { width: 30px; height: 16px; flex-shrink: 0; }"
+    ".zist-insp-select { width: 100%; height: 26px; padding: 0px 8px; flex-shrink: 0; border-width: 1px; border-color: var(--zist-line); border-radius: 3px; background: var(--zist-bg); color: var(--zist-text); font-size: 12px; }"
     ".zist-insp-actions { width: 100%; padding: 14px 12px 14px 12px; gap: 6px; flex-shrink: 0; align-items: center; }";
 
 enum { INSPECTOR_TITLE_LIMIT = 63 };
@@ -75,6 +76,17 @@ static const char *const access_notes[] = {
 };
 #define ACCESS_COUNT (sizeof(access_choices) / sizeof(access_choices[0]))
 
+/** What choosing an entry of the model dropdown does. */
+typedef enum { MODEL_USE, MODEL_CUSTOM, MODEL_RELOAD } ModelAction;
+
+/* The default entry, the listed models, an unlisted current model, Custom, and Reload. */
+enum { MODEL_OPTION_LIMIT = 68 };
+
+typedef struct {
+    ModelAction action;
+    char id[ZIST_MODEL_SIZE];  /* The model MODEL_USE stores; empty for the CLI's default. */
+} ModelOption;
+
 /** A node row's click target; storage is reserved per details build so the address stays stable. */
 typedef struct {
     Zist_GraphInspector *inspector;
@@ -84,6 +96,10 @@ typedef struct {
 struct Zist_GraphInspector {
     Zist_Workflow *workflow;
     const Zist_Runner *runner;
+    Zist_ModelCatalog *models;
+    ModelOption model_options[MODEL_OPTION_LIMIT];
+    size_t model_option_count;
+    char custom_model[ZIST_NODE_KEY_SIZE];  /* The node whose model is being typed, if any. */
     Zist_InspectorObserver observer;
     void *context;
     Ca_Div *root, *form, *details;
@@ -142,6 +158,47 @@ static Target *target(Zist_GraphInspector *inspector, const char *key)
     return ca_dyn_array_back(&inspector->targets);
 }
 
+/** Ask for the models of the selected agent's provider, so its dropdown has them. */
+static void request_models(Zist_GraphInspector *inspector)
+{
+    const Zist_WorkflowNode *node = single_node(inspector);
+    if (node && node->type->kind == ZIST_NODE_AGENT) zist_model_catalog_request(inspector->models, node->agent.provider);
+}
+
+/** Store the model picked from the dropdown, open the field for typing one, or read the list again. */
+static void model_selected(Ca_Select *select, void *context)
+{
+    Zist_GraphInspector *inspector = context;
+    Zist_WorkflowNode *node = single_node(inspector);
+    int index = ca_select_get(select);
+    if (!node || node->type->kind != ZIST_NODE_AGENT || index < 0 || (size_t)index >= inspector->model_option_count) return;
+    const ModelOption *option = &inspector->model_options[index];
+    inspector->custom_model[0] = '\0';
+    if (option->action == MODEL_CUSTOM) {
+        snprintf(inspector->custom_model, sizeof(inspector->custom_model), "%s", node->key);
+    } else if (option->action == MODEL_RELOAD) {
+        zist_model_catalog_reload(inspector->models, node->agent.provider);
+    } else if (strcmp(node->agent.model, option->id)) {
+        snprintf(node->agent.model, sizeof(node->agent.model), "%s", option->id);
+        emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
+    }
+    ca_div_invalidate(inspector->form);
+}
+
+/** Append a dropdown entry and return its index. */
+static size_t add_model_option(Zist_GraphInspector *inspector, const char **labels, const char *label,
+                               ModelAction action, const char *id)
+{
+    size_t index = inspector->model_option_count;
+    if (index == MODEL_OPTION_LIMIT) return index - 1;
+    ModelOption *option = &inspector->model_options[index];
+    option->action = action;
+    snprintf(option->id, sizeof(option->id), "%s", id ? id : "");
+    labels[index] = label;
+    ++inspector->model_option_count;
+    return index;
+}
+
 /** Select the clicked row's node in the graph. */
 static void target_clicked(Ca_Button *button, void *context)
 {
@@ -181,6 +238,8 @@ static void provider_clicked(Ca_Button *button, void *context)
     if (!node || node->type->kind != ZIST_NODE_AGENT || node->agent.provider == (Zist_AgentProvider)choice->value) return;
     node->agent.provider = (Zist_AgentProvider)choice->value;
     node->agent.model[0] = '\0';
+    inspector->custom_model[0] = '\0';
+    request_models(inspector);
     ca_div_invalidate(inspector->form);
     emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
 }
@@ -259,6 +318,49 @@ static void begin_field(const char *label)
     ca_text(&(Ca_TextDesc){.text = label, .style = "zist-insp-label"});
 }
 
+/** Draw the model dropdown, the field for a typed name, and why the list may be missing. */
+static void draw_model_picker(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
+{
+    Zist_AgentProvider provider = node->agent.provider;
+    bool codex = provider == ZIST_PROVIDER_CODEX;
+    Zist_ModelState state = zist_model_catalog_state(inspector->models, provider);
+    size_t count;
+    const Zist_ModelInfo *models = zist_model_catalog_list(inspector->models, provider, &count);
+    const char *labels[MODEL_OPTION_LIMIT];
+    inspector->model_option_count = 0;
+    size_t selected = add_model_option(inspector, labels, "CLI default", MODEL_USE, "");
+    bool listed = !node->agent.model[0];
+    for (size_t i = 0; i < count && inspector->model_option_count + 3 <= MODEL_OPTION_LIMIT; ++i) {
+        size_t index = add_model_option(inspector, labels, models[i].name, MODEL_USE, models[i].id);
+        if (!strcmp(node->agent.model, models[i].id)) {
+            selected = index;
+            listed = true;
+        }
+    }
+    if (!listed) selected = add_model_option(inspector, labels, node->agent.model, MODEL_USE, node->agent.model);
+    bool typing = !strcmp(inspector->custom_model, node->key);
+    size_t custom = add_model_option(inspector, labels, "Custom…", MODEL_CUSTOM, NULL);
+    if (typing) selected = custom;
+    if (state != ZIST_MODELS_LOADING) add_model_option(inspector, labels, "Reload list", MODEL_RELOAD, NULL);
+
+    ca_reconcile_key(codex ? "models-codex" : "models-claude");
+    ca_select(&(Ca_SelectDesc){.options = labels, .option_count = (int)inspector->model_option_count,
+        .selected = (int)selected, .style = "zist-insp-select", .on_change = model_selected, .change_data = inspector});
+    if (typing) {
+        ca_reconcile_key(codex ? "model-codex" : "model-claude");
+        ca_input(&(Ca_InputDesc){.text = node->agent.model, .placeholder = "Model name", .height = 26,
+            .max_length = ZIST_MODEL_SIZE - 1, .style = "zist-input", .on_change = model_changed, .change_data = inspector});
+    }
+    if (state == ZIST_MODELS_LOADING) {
+        ca_text(&(Ca_TextDesc){.text = codex ? "Reading models from Codex…" : "Reading models from Claude Code…",
+                               .wrap = true, .style = "zist-insp-note"});
+    } else if (state == ZIST_MODELS_UNAVAILABLE) {
+        ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
+            .text = codex ? "Codex did not list its models. Sign in and reload, or choose Custom… to type a name."
+                          : "Claude Code did not list its models. Sign in and reload, or choose Custom… to type a name."});
+    }
+}
+
 /** Draw the agent's provider, model, and access controls. */
 static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
 {
@@ -275,9 +377,7 @@ static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_Workflo
     ca_div_end();
 
     begin_field("Model");
-    ca_reconcile_key(node->agent.provider == ZIST_PROVIDER_CODEX ? "model-codex" : "model-claude");
-    ca_input(&(Ca_InputDesc){.text = node->agent.model, .placeholder = "CLI default", .height = 26,
-        .max_length = ZIST_MODEL_SIZE - 1, .style = "zist-input", .on_change = model_changed, .change_data = inspector});
+    draw_model_picker(inspector, node);
     ca_div_end();
 
     size_t active = 0;
@@ -562,12 +662,22 @@ static void build_details(Ca_Div *div, void *context)
     }
 }
 
+void zist_graph_inspector_models_changed(Zist_GraphInspector *inspector, Zist_AgentProvider provider)
+{
+    const Zist_WorkflowNode *node = single_node(inspector);
+    if (node && node->type->kind == ZIST_NODE_AGENT && node->agent.provider == provider) {
+        ca_div_invalidate(inspector->form);
+    }
+}
+
 Zist_GraphInspector *zist_graph_inspector_mount(Zist_Workflow *workflow, const Zist_Runner *runner,
-                                                Zist_InspectorObserver observer, void *context)
+                                                Zist_ModelCatalog *models, Zist_InspectorObserver observer,
+                                                void *context)
 {
     Zist_GraphInspector *inspector = calloc(1, sizeof(*inspector));
     if (!inspector) return NULL;
-    *inspector = (Zist_GraphInspector){.workflow = workflow, .runner = runner, .observer = observer, .context = context};
+    *inspector = (Zist_GraphInspector){.workflow = workflow, .runner = runner, .models = models, .observer = observer,
+                                       .context = context};
     ca_dyn_array_init(&inspector->selection, ZIST_NODE_KEY_SIZE);
     ca_dyn_array_init(&inspector->targets, sizeof(Target));
     inspector->root = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-insp"});
@@ -603,6 +713,8 @@ void zist_graph_inspector_select(Zist_GraphInspector *inspector, const char *con
     }
     ca_div_invalidate(inspector->form);
     ca_div_invalidate(inspector->details);
+    inspector->custom_model[0] = '\0';
+    request_models(inspector);
 }
 
 void zist_graph_inspector_set_flow(Zist_GraphInspector *inspector, const char *name)

@@ -99,6 +99,7 @@ add_executable(zist
     src/graph_inspector.c
     src/file_workspace.c
     src/markdown.c
+    src/model_catalog.c
     src/document_editor.c
     "${editor_page}"
     src/navigation.c
