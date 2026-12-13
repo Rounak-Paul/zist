@@ -1,5 +1,6 @@
 #include "flow.h"
 #include "agent_discovery.h"
+#include "flow_preset.h"
 
 #include <miniz.h>
 #include <uv.h>
@@ -248,102 +249,11 @@ static char *default_document(void)
 
 static const char implementation_name[] = "Implementation";
 
-static const struct {
-    const char *path, *content;
-} implementation_instructions[] = {
-    {"instructions/plan.md",
-     "# Planner\n\n"
-     "You are the planning stage of a three-stage pipeline: plan, implement, review. You may only read the project.\n\n"
-     "1. Work out what the user's message asks for. Read the relevant code before deciding anything.\n"
-     "2. If the request is ambiguous, state the assumption you made instead of asking a question.\n"
-     "3. Reply with a plan the implementer can follow without further context:\n"
-     "   - Goal: one or two sentences.\n"
-     "   - Files to change or create, with what changes in each.\n"
-     "   - Ordered steps, including edge cases, error handling, and tests to add or run.\n"
-     "   - Risks and anything that must not be touched.\n\n"
-     "Do not write the implementation. Keep the plan concrete and as small as the task allows.\n"},
-    {"instructions/implement.md",
-     "# Implementer\n\n"
-     "You are the implementation stage of a three-stage pipeline: plan, implement, review.\n\n"
-     "Your prompt holds the user's original request, followed by the planner's plan. Carry out the plan in the "
-     "project: make the edits, follow the surrounding code's conventions, and run the build or tests when they "
-     "exist. If the plan conflicts with the code you find, prefer the user's request and say what you changed.\n\n"
-     "Finish with a short report: files changed, commands run and their results, and anything left undone.\n"},
-    {"instructions/review.md",
-     "# Reviewer\n\n"
-     "You are the final stage of a three-stage pipeline: plan, implement, review. You may only read the project.\n\n"
-     "Your prompt holds the user's request, the plan, and the implementer's report. Inspect the actual changes "
-     "(for example with git diff) rather than trusting the report. Check that:\n"
-     "- the request is fully satisfied and the plan was followed;\n"
-     "- the code is correct and free of bugs, including edge cases, error paths, and resource leaks;\n"
-     "- the approach is sound and not needlessly complex or slow;\n"
-     "- builds and tests were run and pass, or say what could not be verified.\n\n"
-     "Reply with a verdict: APPROVED, or CHANGES NEEDED followed by a list of concrete problems, each with the file "
-     "and line. Do not modify any files.\n"},
-};
-
-/** Build the plan (Codex) → implement (Claude) → review (Codex) pipeline. */
-static bool implementation_workflow(Zist_Workflow *workflow)
-{
-    zist_workflow_clear(workflow);
-    Zist_WorkflowNode *chat = zist_workflow_add(workflow, ZIST_NODE_CHAT, 40, 200, NULL, NULL);
-    if (!chat) return false;
-    char chat_key[ZIST_NODE_KEY_SIZE];
-    snprintf(chat_key, sizeof(chat_key), "%s", chat->key);
-
-    char keys[8][ZIST_NODE_KEY_SIZE];
-    static const struct {
-        Zist_NodeKind kind;
-        float x, y;
-        const char *title, *source;
-        Zist_AgentProvider provider;
-        Zist_AgentAccess access;
-    } plan[] = {
-        {ZIST_NODE_DOCUMENT, 300, 0, "Plan instructions", "instructions/plan.md", 0, 0},
-        {ZIST_NODE_AGENT, 300, 200, "Planner", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_READ},
-        {ZIST_NODE_CONCAT, 560, 200, "Request + plan", NULL, 0, 0},
-        {ZIST_NODE_DOCUMENT, 820, 0, "Implement instructions", "instructions/implement.md", 0, 0},
-        {ZIST_NODE_AGENT, 820, 200, "Implementer", NULL, ZIST_PROVIDER_CLAUDE, ZIST_ACCESS_EDIT},
-        {ZIST_NODE_CONCAT, 1080, 200, "Plan + result", NULL, 0, 0},
-        {ZIST_NODE_DOCUMENT, 1340, 0, "Review instructions", "instructions/review.md", 0, 0},
-        {ZIST_NODE_AGENT, 1340, 200, "Reviewer", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_READ},
-    };
-    for (size_t i = 0; i < 8; ++i) {
-        Zist_WorkflowNode *node = zist_workflow_add(workflow, plan[i].kind, plan[i].x, plan[i].y, plan[i].title,
-                                                    plan[i].source);
-        if (!node) return false;
-        if (plan[i].kind == ZIST_NODE_AGENT) {
-            node->agent.provider = plan[i].provider;
-            node->agent.access = plan[i].access;
-        }
-        snprintf(keys[i], sizeof(keys[i]), "%s", node->key);
-    }
-    enum { PLAN_DOC, PLANNER, REQUEST_PLAN, IMPL_DOC, IMPLEMENTER, PLAN_RESULT, REVIEW_DOC, REVIEWER };
-    const struct {
-        const char *from, *to;
-        int input;
-    } links[] = {
-        {chat_key, keys[PLANNER], ZIST_AGENT_PROMPT},
-        {keys[PLAN_DOC], keys[PLANNER], ZIST_AGENT_INSTRUCTIONS},
-        {chat_key, keys[REQUEST_PLAN], 0},
-        {keys[PLANNER], keys[REQUEST_PLAN], 1},
-        {keys[REQUEST_PLAN], keys[IMPLEMENTER], ZIST_AGENT_PROMPT},
-        {keys[IMPL_DOC], keys[IMPLEMENTER], ZIST_AGENT_INSTRUCTIONS},
-        {keys[REQUEST_PLAN], keys[PLAN_RESULT], 0},
-        {keys[IMPLEMENTER], keys[PLAN_RESULT], 1},
-        {keys[PLAN_RESULT], keys[REVIEWER], ZIST_AGENT_PROMPT},
-        {keys[REVIEW_DOC], keys[REVIEWER], ZIST_AGENT_INSTRUCTIONS},
-    };
-    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); ++i)
-        if (!zist_workflow_rewire(workflow, links[i].from, links[i].to, links[i].input, NULL, 0)) return false;
-    return true;
-}
-
 static char *implementation_document(void)
 {
     Zist_Workflow workflow;
     zist_workflow_init(&workflow);
-    char *json = implementation_workflow(&workflow) ? zist_workflow_serialize(&workflow) : NULL;
+    char *json = zist_implementation_workflow(&workflow) ? zist_workflow_serialize(&workflow) : NULL;
     zist_workflow_destroy(&workflow);
     return json;
 }
@@ -541,13 +451,13 @@ bool zist_flows_activate(Zist_FlowStore *store, const char *name, const char **e
     return activated;
 }
 
-/** Write the Implementation flow's instruction documents. */
+/** Write the Implementation flow's instruction and skill documents. */
 static bool write_implementation_instructions(Zist_FlowStore *store, const char *name)
 {
-    for (size_t i = 0; i < sizeof(implementation_instructions) / sizeof(implementation_instructions[0]); ++i) {
+    for (size_t i = 0; i < zist_implementation_file_count; ++i) {
         char path[ZIST_FLOW_NAME_LIMIT + 64];
-        snprintf(path, sizeof(path), "%s/%s", name, implementation_instructions[i].path);
-        if (!zist_project_write_data(&store->flows, path, implementation_instructions[i].content)) return false;
+        snprintf(path, sizeof(path), "%s/%s", name, zist_implementation_files[i].path);
+        if (!zist_project_write_data(&store->flows, path, zist_implementation_files[i].content)) return false;
     }
     return true;
 }

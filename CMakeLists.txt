@@ -108,6 +108,7 @@ add_executable(zist
     src/chat.c
     src/image_cache.c
     src/flow.c
+    src/flow_preset.c
     src/workflow.c
 )
 set_target_properties(zist PROPERTIES
