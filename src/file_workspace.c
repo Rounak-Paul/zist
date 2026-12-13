@@ -65,9 +65,10 @@ struct Zist_FileWorkspace {
     Ca_DynArray open_tabs;
     FileTab *active;
     FileTab *retired;
-    uint32_t next_id, last_editor_id, pending_window;
+    Zist_Dialogs *dialogs;
+    uint32_t next_id, last_editor_id, pending_window, asking_id;
     uint64_t startup_deadline, close_deadline;
-    bool confirm_close, editor_started, editor_failed, close_verified;
+    bool asking, force_close, editor_started, editor_failed, close_verified;
     Zist_Markdown markdown;
     Zist_DocumentEditor *document_editor;
 };
@@ -109,7 +110,6 @@ static void activate(Zist_FileWorkspace *workspace, FileTab *tab)
 {
     if (workspace->active == tab) return;
     workspace->active = tab;
-    workspace->confirm_close = false;
     workspace->alerts = NULL;
     workspace->save_button = NULL;
     workspace->active_tab_label = NULL;
@@ -359,11 +359,10 @@ static void update_dirty(Zist_FileWorkspace *workspace)
 static void record_change(FileTab *tab)
 {
     Zist_FileWorkspace *workspace = tab->workspace;
-    bool clear_alert = tab->status || workspace->confirm_close;
+    bool clear_alert = tab->status != NULL;
     tab->dirty = !unchanged(tab);
     tab->status = NULL;
     if (workspace->active == tab) {
-        workspace->confirm_close = false;
         update_dirty(workspace);
         if (clear_alert) update_alerts(workspace);
     } else ca_div_invalidate(workspace->tabs);
@@ -403,7 +402,6 @@ static void save_tab(FileTab *tab)
             tab->original = encoded;
             tab->dirty = false;
             tab->note = NULL;
-            if (workspace->active == tab) workspace->confirm_close = false;
         } else free(encoded);
     }
     if (workspace->active == tab) {
@@ -456,17 +454,80 @@ void zist_file_workspace_forget(Zist_FileWorkspace *workspace, const char *root,
     }
 }
 
-/** Close a synchronized tab or keep it open for a discard decision. */
+static FileTab *find_tab_by_id(const Zist_FileWorkspace *workspace, uint32_t id);
+
+/** Apply the answer to "Discard changes?": close the tab, or keep editing. */
+static const char *discard_answered(bool confirmed, const char *text, void *context)
+{
+    (void)text;
+    Zist_FileWorkspace *workspace = context;
+    workspace->asking = false;
+    FileTab *tab = confirmed ? find_tab_by_id(workspace, workspace->asking_id) : NULL;
+    if (tab) remove_tab(tab);
+    return NULL;
+}
+
+/** Apply the answer to "Close with unsaved changes?": close the window without saving, or stay. */
+static const char *quit_answered(bool confirmed, const char *text, void *context)
+{
+    (void)text;
+    Zist_FileWorkspace *workspace = context;
+    workspace->asking = false;
+    if (confirmed) {
+        workspace->force_close = true;
+        ca_window_close(workspace->window);
+    }
+    return NULL;
+}
+
+/** Ask whether to throw away a dirty tab's edits. */
+static void ask_discard(FileTab *tab)
+{
+    Zist_FileWorkspace *workspace = tab->workspace;
+    activate(workspace, tab);
+    if (workspace->asking) return;
+    char heading[ZIST_WORKSPACE_TITLE_LIMIT];
+    snprintf(heading, sizeof(heading), "Discard changes to “%s”?", zist_project_basename(tab->path));
+    workspace->asking = zist_dialog_show(workspace->dialogs, &(Zist_DialogDesc){
+        .title = "Unsaved changes", .heading = heading,
+        .message = "Your edits to this file have not been saved and will be lost.",
+        .confirm = "Discard and close", .cancel = "Keep editing", .danger = true,
+        .on_result = discard_answered, .context = workspace});
+    workspace->asking_id = tab->id;
+}
+
+/** Ask whether to close the window although some files have unsaved edits. */
+static void ask_quit(Zist_FileWorkspace *workspace)
+{
+    if (workspace->asking) return;
+    FileTab **tabs = workspace->open_tabs.data;
+    size_t dirty = 0;
+    char names[ZIST_WORKSPACE_TITLE_LIMIT] = "";
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        if (!tabs[i]->dirty) continue;
+        size_t used = strlen(names);
+        if (dirty < 4 && used < sizeof(names) - 2) {
+            snprintf(names + used, sizeof(names) - used, "%s%s", dirty ? ", " : "", zist_project_basename(tabs[i]->path));
+        }
+        ++dirty;
+    }
+    char heading[64];
+    snprintf(heading, sizeof(heading), dirty == 1 ? "1 file has unsaved changes" : "%zu files have unsaved changes", dirty);
+    workspace->asking = zist_dialog_show(workspace->dialogs, &(Zist_DialogDesc){
+        .title = "Unsaved changes", .heading = heading, .message = names,
+        .detail = "Closing now discards these edits.",
+        .confirm = "Discard and close", .cancel = "Keep editing", .danger = true,
+        .on_result = quit_answered, .context = workspace});
+}
+
+/** Close a synchronized tab, or ask before discarding its edits. */
 static void close_synced_tab(FileTab *tab)
 {
     if (!tab->dirty) {
         remove_tab(tab);
         return;
     }
-    Zist_FileWorkspace *workspace = tab->workspace;
-    activate(workspace, tab);
-    workspace->confirm_close = true;
-    update_alerts(workspace);
+    ask_discard(tab);
 }
 
 /** Check the latest browser text before closing a seemingly clean tab. */
@@ -479,42 +540,17 @@ static void close_tab(Ca_Button *button, void *context)
     close_synced_tab(tab);
 }
 
-/** Discard the active buffer after an explicit confirmation. */
-static void discard_file(Ca_Button *button, void *context)
-{
-    (void)button;
-    Zist_FileWorkspace *workspace = context;
-    if (workspace->confirm_close && workspace->active) remove_tab(workspace->active);
-}
-
-/** Return to the current buffer and clear the close confirmation. */
-static void cancel_close(Ca_Button *button, void *context)
-{
-    (void)button;
-    Zist_FileWorkspace *workspace = context;
-    workspace->confirm_close = false;
-    update_alerts(workspace);
-}
-
-/** Show a file status or the unsaved-changes action. */
+/** Show a file status. */
 static void build_alerts(Ca_Div *pane, void *context)
 {
     (void)pane;
     Zist_FileWorkspace *workspace = context;
     const FileTab *tab = workspace->active;
     if (!tab) return;
-    const char *status = tab->status ? tab->status : workspace->confirm_close ? "Unsaved changes" : tab->note;
+    const char *status = tab->status ? tab->status : tab->note;
     if (!status) return;
     ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-alert"});
     ca_text(&(Ca_TextDesc){.text = status, .wrap = true, .style = "zist-ws-alert-text"});
-    if (workspace->confirm_close) {
-        ca_btn_begin(&(Ca_BtnDesc){.text = "Keep editing", .style = "zist-button",
-            .on_click = cancel_close, .click_data = workspace});
-        ca_btn_end();
-        ca_btn_begin(&(Ca_BtnDesc){.text = "Discard and close", .style = "zist-button danger",
-            .on_click = discard_file, .click_data = workspace});
-        ca_btn_end();
-    }
     ca_div_end();
 }
 
@@ -764,7 +800,7 @@ static void build_tabs(Ca_Div *pane, void *context)
     }
 }
 
-Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window,
+Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window, Zist_Dialogs *dialogs,
                                               const Zist_WorkspacePage *pages, size_t page_count, Ca_Div *tabs,
                                               Zist_WorkspaceFileFn add_file, void *add_context)
 {
@@ -783,6 +819,7 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
     ca_dyn_array_init(&workspace->open_tabs, sizeof(FileTab *));
     workspace->instance = instance;
     workspace->window = window;
+    workspace->dialogs = dialogs;
     workspace->editor_failed = !ca_webview_supported();
     workspace->document_editor = zist_document_editor_create(window, document_event, workspace);
     if (!workspace->document_editor) {
@@ -859,11 +896,12 @@ void zist_file_workspace_tick(Zist_FileWorkspace *workspace)
 bool zist_file_workspace_can_close(Zist_FileWorkspace *workspace)
 {
     if (!workspace) return true;
+    if (workspace->force_close) return true;
     FileTab **tabs = workspace->open_tabs.data;
     for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
         if (tabs[i]->dirty) {
             workspace->close_verified = false;
-            close_synced_tab(tabs[i]);
+            ask_quit(workspace);
             return false;
         }
     }

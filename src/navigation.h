@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dialog.h"
 #include "flow.h"
 
 #include <causality.h>
@@ -23,10 +24,11 @@ typedef struct {
 
 /**
  * Open the Inspector for a project rooted at directory (or the current directory) and the flow catalog.
- * @param flows Borrowed catalog; it must outlive the navigation.
+ * @param dialogs Borrowed dialog service for confirmations and prompts.
+ * @param flows   Borrowed catalog; it must outlive the navigation.
  */
-Zist_Navigation *zist_navigation_create(Ca_Instance *instance, const char *directory, Zist_FlowStore *flows,
-                                        const Zist_NavigationCallbacks *callbacks);
+Zist_Navigation *zist_navigation_create(Ca_Instance *instance, Zist_Dialogs *dialogs, const char *directory,
+                                        Zist_FlowStore *flows, const Zist_NavigationCallbacks *callbacks);
 
 /** Return the open project's absolute root. */
 const char *zist_navigation_root(const Zist_Navigation *navigation);
@@ -48,6 +50,8 @@ typedef enum {
     ZIST_NAV_NEW_FLOW,
     ZIST_NAV_RENAME_FLOW,
     ZIST_NAV_DUPLICATE_FLOW,
+    ZIST_NAV_EXPORT_FLOW,
+    ZIST_NAV_IMPORT_FLOW,
     ZIST_NAV_TRASH_FLOW,
     ZIST_NAV_NEW_INSTRUCTION,
     ZIST_NAV_NEW_SKILL,
@@ -58,10 +62,10 @@ typedef enum {
 /** Run an Inspector action, expanding the pane and focusing the relevant field. */
 void zist_navigation_command(Zist_Navigation *navigation, Zist_NavigationCommand command);
 
-/** Handle Enter and Escape while an Inspector name field is focused. Returns whether the key was used. */
+/** Handle Enter and Escape while the Library's name field is focused. Returns whether the key was used. */
 bool zist_navigation_key(Zist_Navigation *navigation, const Ca_Event *event);
 
-/** Report whether a name field or confirmation is open, so global shortcuts should yield. */
+/** Report whether the Library's name field is open, so global shortcuts should yield. */
 bool zist_navigation_is_editing(const Zist_Navigation *navigation);
 
 /** Close and release the project chooser before destroying the Causality instance. */

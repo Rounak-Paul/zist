@@ -1,4 +1,5 @@
 #include "navigation.h"
+#include "dialog.h"
 #include "project.h"
 
 #include <ca_components.h>
@@ -41,13 +42,10 @@ const char zist_navigation_css[] =
     ".zist-nav-path { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
     ".zist-nav-buttons { gap: 4px; align-items: center; justify-content: end; }"
     ".zist-nav-search { padding: 0px 10px 6px 10px; flex-shrink: 0; }"
-    ".zist-nav-form { margin: 0px 10px 6px 10px; padding: 8px; gap: 6px; flex-shrink: 0; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); }"
-    ".zist-nav-form .zist-input, .zist-nav-details .zist-input { border-color: var(--zist-edge); background: var(--zist-surface); }"
+    ".zist-nav-details .zist-input { border-color: var(--zist-edge); background: var(--zist-surface); }"
     ".zist-nav-section { width: 100%; height: 26px; flex-shrink: 0; gap: 4px; padding: 4px 6px 0px 12px; align-items: center; }"
     ".zist-nav-section-title { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
     ".zist-nav-create { width: 100%; padding: 2px 10px 6px 10px; gap: 4px; flex-shrink: 0; }"
-    ".zist-nav-confirm { width: 100%; padding: 8px 10px 8px 10px; gap: 6px; flex-shrink: 0; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-danger); background: var(--zist-raised); }"
-    ".zist-nav-confirm-title { width: 100%; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
     ".zist-nav-create-hint { padding-left: 4px; color: var(--zist-faint); font-size: 10px; }"
     ".zist-flow-row { width: 100%; height: 40px; flex-shrink: 0; gap: 8px; padding: 0px 10px; align-items: center; justify-content: start; border-radius: 0px; overflow: hidden; background: transparent; border-width: 0px; border-left-width: 2px; border-left-color: transparent; transition: background-color 100ms ease; }"
     ".zist-flow-row:hover { background: var(--zist-hover); }"
@@ -64,7 +62,7 @@ const char zist_navigation_css[] =
     ".zist-flow-card { width: 100%; padding: 0px 10px 8px 10px; flex-shrink: 0; }";
 
 typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_COUNT } Tab;
-typedef enum { FORM_NONE, FORM_CREATE, FORM_RENAME, FORM_DELETE } FormMode;
+typedef enum { ASK_NONE, ASK_NEW_FLOW, ASK_RENAME_FLOW, ASK_TRASH_FLOW, ASK_TRASH_DOCUMENT } AskKind;
 
 static const char *const tab_titles[] = {"Project", "Flows", "Library"};
 static const char *const tab_tips[] = {
@@ -72,8 +70,8 @@ static const char *const tab_tips[] = {
 };
 static const char *const tab_icons[] = {CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAYERS, CA_ICON_NF_COD_LIBRARY};
 
-static const char *flow_menu[] = {"Use this flow", "Open graph", "Rename…", "Duplicate", "Move to trash…"};
-enum { FLOW_MENU_USE, FLOW_MENU_GRAPH, FLOW_MENU_RENAME, FLOW_MENU_DUPLICATE, FLOW_MENU_TRASH, FLOW_MENU_COUNT };
+static const char *flow_menu[] = {"Use this flow", "Open graph", "Rename…", "Duplicate", "Export…", "Move to trash…"};
+enum { FLOW_MENU_USE, FLOW_MENU_GRAPH, FLOW_MENU_RENAME, FLOW_MENU_DUPLICATE, FLOW_MENU_EXPORT, FLOW_MENU_TRASH, FLOW_MENU_COUNT };
 static const char *document_menu[] = {"Open", "Add to graph", "Move to trash…"};
 enum { DOCUMENT_MENU_OPEN, DOCUMENT_MENU_ADD, DOCUMENT_MENU_TRASH, DOCUMENT_MENU_COUNT };
 
@@ -102,6 +100,7 @@ struct SectionAction {
 
 struct Zist_Navigation {
     Ca_Instance *instance;
+    Zist_Dialogs *dialogs;
     Ca_FileBrowser *picker;
     Ca_Div *pane, *flow_list, *flow_card;
     Ca_Button *tabs[TAB_COUNT], *collapse;
@@ -124,17 +123,14 @@ struct Zist_Navigation {
         char *name;
         Ca_TextInput *input;
     } create;
-    struct Trash {
-        Zist_DocumentKind kind;
+    /** The open dialog's subject; one dialog of the Inspector's at a time. */
+    struct Ask {
+        AskKind kind;
+        Zist_DocumentKind document;
         char *path, *name;
-    } trash;
-    char *query, *flow_selected;
+    } ask;
+    char *query, *flow_selected, *transfer;
     Ca_TextInput *search;
-    struct Form {
-        FormMode mode;
-        char *name;
-        Ca_TextInput *input;
-    } form;
 };
 
 /** Copy a string into navigation-owned storage. */
@@ -169,19 +165,12 @@ static void clear_create(Zist_Navigation *navigation)
     navigation->create = (struct Create){0};
 }
 
-/** Close the Library's move-to-trash confirmation. */
-static void clear_trash(Zist_Navigation *navigation)
+/** Forget the subject of the dialog that was open. */
+static void clear_ask(Zist_Navigation *navigation)
 {
-    free(navigation->trash.path);
-    free(navigation->trash.name);
-    navigation->trash = (struct Trash){0};
-}
-
-/** Close the open flow form. */
-static void clear_form(Zist_Navigation *navigation)
-{
-    free(navigation->form.name);
-    navigation->form = (struct Form){0};
+    free(navigation->ask.path);
+    free(navigation->ask.name);
+    navigation->ask = (struct Ask){0};
 }
 
 /** Release callbacks owned by the previous layout of the active pane. */
@@ -227,10 +216,9 @@ static void catalog_event(const Zist_FlowEvent *event, void *context)
     case ZIST_FLOWS_CHANGED:
         if (navigation->flow_selected && !zist_flows_find(navigation->flows, navigation->flow_selected)) {
             replace_text(&navigation->flow_selected, NULL);
-            if (navigation->form.mode == FORM_RENAME || navigation->form.mode == FORM_DELETE) clear_form(navigation);
         }
         if (navigation->flow_list) ca_div_invalidate(navigation->flow_list);
-        if (navigation->flow_card && navigation->form.mode == FORM_NONE) ca_div_invalidate(navigation->flow_card);
+        if (navigation->flow_card) ca_div_invalidate(navigation->flow_card);
         return;
     case ZIST_FLOWS_RENAMED:
         if (navigation->flow_selected && !strcmp(navigation->flow_selected, event->previous)) {
@@ -241,7 +229,6 @@ static void catalog_event(const Zist_FlowEvent *event, void *context)
     case ZIST_FLOWS_ACTIVATED:
         replace_text(&navigation->selected[TAB_LIBRARY], NULL);
         clear_create(navigation);
-        clear_trash(navigation);
         load_library(navigation);
         break;
     default:
@@ -364,6 +351,10 @@ static void select_row(Ca_Button *button, void *context)
     invalidate(navigation);
 }
 
+static bool ask_user(Zist_Navigation *navigation, AskKind kind, const char *name, const char *path,
+                     Zist_DocumentKind document);
+static const char *dialog_result(bool confirmed, const char *text, void *context);
+
 /** Run a Library row's context-menu action. */
 static void document_menu_selected(int item, void *context)
 {
@@ -376,69 +367,16 @@ static void document_menu_selected(int item, void *context)
         navigation->status = added ? NULL : "Could not add this document to the graph";
     } else if (item == DOCUMENT_MENU_TRASH) {
         clear_create(navigation);
-        clear_trash(navigation);
-        navigation->trash = (struct Trash){.kind = row->skill ? ZIST_SKILL : ZIST_INSTRUCTION,
-                                           .path = own_text(row->path), .name = own_text(row->name)};
-        if (!navigation->trash.path || !navigation->trash.name) clear_trash(navigation);
         navigation->status = NULL;
+        ask_user(navigation, ASK_TRASH_DOCUMENT, row->name, row->path, row->skill ? ZIST_SKILL : ZIST_INSTRUCTION);
     }
     invalidate(navigation);
-}
-
-/** Dismiss the move-to-trash confirmation. */
-static void cancel_trash_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    Zist_Navigation *navigation = context;
-    clear_trash(navigation);
-    invalidate(navigation);
-}
-
-/** Move the confirmed document to the trash, close its open tab, and relist the Library. */
-static void confirm_trash_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    Zist_Navigation *navigation = context;
-    if (!navigation->trash.path || !navigation->library.root) return;
-    const char *error;
-    if (zist_flows_trash_document(navigation->flows, zist_flows_active(navigation->flows), navigation->trash.kind,
-                                  navigation->trash.path, &error)) {
-        navigation->callbacks.document_removed(navigation->library.root, navigation->trash.path,
-                                               navigation->callbacks.context);
-        const char *selected = navigation->selected[TAB_LIBRARY];
-        if (selected && !strcmp(selected, navigation->trash.path)) replace_text(&navigation->selected[TAB_LIBRARY], NULL);
-        clear_trash(navigation);
-        load_library(navigation);
-    }
-    navigation->status = error;
-    invalidate(navigation);
-}
-
-/** Draw the inline confirmation below the Library row being moved to the trash. */
-static void draw_trash_confirm(Zist_Navigation *navigation)
-{
-    char prompt[ZIST_DOCUMENT_NAME_LIMIT + 40];
-    snprintf(prompt, sizeof(prompt), "Move “%s” to the trash?", navigation->trash.name);
-    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-confirm"});
-    ca_text(&(Ca_TextDesc){.text = prompt, .wrap = true, .style = "zist-nav-confirm-title"});
-    ca_text(&(Ca_TextDesc){.text = "It moves to ~/.zist/trash. Graph nodes that use it are skipped until you "
-                           "remove them.", .wrap = true, .style = "zist-flow-detail"});
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-buttons"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Cancel", .style = "zist-button",
-                               .on_click = cancel_trash_clicked, .click_data = navigation});
-    ca_btn_end();
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Move to trash", .style = "zist-button danger",
-                               .on_click = confirm_trash_clicked, .click_data = navigation});
-    ca_btn_end();
-    ca_div_end();
-    ca_div_end();
 }
 
 /** Open the inline name field for a new Library document of kind. */
 static void start_create(Zist_Navigation *navigation, Zist_DocumentKind kind)
 {
     clear_create(navigation);
-    clear_trash(navigation);
     navigation->create = (struct Create){.active = true, .kind = kind};
     open_tab(navigation, TAB_LIBRARY);
 }
@@ -572,9 +510,6 @@ static void draw_section(Zist_Navigation *navigation, Zist_DocumentKind kind)
     for (size_t i = 0; i < catalog->count; ++i) {
         draw_row(navigation, &(RowAction){.path = documents[i].path, .name = documents[i].name, .skill = skill},
                  NULL, skill ? CA_ICON_NF_COD_SPARKLE : CA_ICON_NF_COD_BOOK, "zist-nav-icon", 0);
-        if (navigation->trash.path && navigation->trash.kind == kind && !strcmp(navigation->trash.path, documents[i].path)) {
-            draw_trash_confirm(navigation);
-        }
     }
     if (!catalog->count && !creating) {
         ca_text(&(Ca_TextDesc){.text = skill ? "Reusable procedures. Wire a skill into an agent's Skills input." :
@@ -631,12 +566,11 @@ static bool activate_flow(Zist_Navigation *navigation, const char *name)
     return false;
 }
 
-/** Select a flow by name for the details card, closing a Rename or trash form that belonged to another flow. */
+/** Select a flow by name for the details card. */
 static bool select_flow(Zist_Navigation *navigation, const char *name)
 {
     if (navigation->flow_selected && !strcmp(navigation->flow_selected, name)) return true;
     if (!replace_text(&navigation->flow_selected, name)) return false;
-    if (navigation->form.mode != FORM_CREATE) clear_form(navigation);
     navigation->status = NULL;
     return true;
 }
@@ -657,43 +591,137 @@ static void search_changed(Ca_TextInput *input, void *context)
     if (navigation->flow_list) ca_div_invalidate(navigation->flow_list);
 }
 
-/** Retain the flow form's name as it is typed. */
-static void form_changed(Ca_TextInput *input, void *context)
+/** Show a dialog about a flow or Library document. Returns false when another Inspector dialog is open. */
+static bool ask_user(Zist_Navigation *navigation, AskKind kind, const char *name, const char *path,
+                     Zist_DocumentKind document)
+{
+    if (navigation->ask.kind != ASK_NONE) return false;
+    char heading[ZIST_DOCUMENT_NAME_LIMIT + 48];
+    Zist_DialogDesc desc = {.confirm = "OK", .cancel = "Cancel", .on_result = dialog_result, .context = navigation};
+    switch (kind) {
+    case ASK_NEW_FLOW:
+        desc.title = "New flow";
+        desc.heading = "New flow";
+        desc.message = "Starts as Chat → one agent, with its own instructions and skills.";
+        desc.confirm = "Create";
+        desc.prompt = true;
+        desc.placeholder = "Flow name";
+        desc.max_length = ZIST_FLOW_NAME_LIMIT;
+        break;
+    case ASK_RENAME_FLOW:
+        snprintf(heading, sizeof(heading), "Rename “%s”", name);
+        desc.title = "Rename flow";
+        desc.heading = heading;
+        desc.message = "The flow's folder and graph file are renamed with it.";
+        desc.confirm = "Rename";
+        desc.prompt = true;
+        desc.text = name;
+        desc.placeholder = "Flow name";
+        desc.max_length = ZIST_FLOW_NAME_LIMIT;
+        break;
+    case ASK_TRASH_FLOW:
+        snprintf(heading, sizeof(heading), "Move “%s” to the trash?", name);
+        desc.title = "Move flow to trash";
+        desc.heading = heading;
+        desc.message = "Its graph, instructions, and skills move to ~/.zist/trash, where you can restore them.";
+        desc.confirm = "Move to trash";
+        desc.danger = true;
+        break;
+    case ASK_TRASH_DOCUMENT:
+        snprintf(heading, sizeof(heading), "Move “%s” to the trash?", name);
+        desc.title = document == ZIST_SKILL ? "Move skill to trash" : "Move instruction to trash";
+        desc.heading = heading;
+        desc.message = "It moves to ~/.zist/trash. Graph nodes that use it are skipped until you remove them.";
+        desc.confirm = "Move to trash";
+        desc.danger = true;
+        break;
+    case ASK_NONE:
+        return false;
+    }
+    navigation->ask = (struct Ask){.kind = kind, .document = document, .name = name ? own_text(name) : NULL,
+                                   .path = path ? own_text(path) : NULL};
+    if ((name && !navigation->ask.name) || (path && !navigation->ask.path) || !zist_dialog_show(navigation->dialogs, &desc)) {
+        clear_ask(navigation);
+        navigation->status = "Could not open the dialog";
+        return false;
+    }
+    return true;
+}
+
+/** Apply the dialog's answer. A rejected name keeps the prompt open and shows the reason. */
+static const char *dialog_result(bool confirmed, const char *text, void *context)
 {
     Zist_Navigation *navigation = context;
-    replace_text(&navigation->form.name, ca_input_text(input));
+    const char *error = NULL;
+    if (confirmed) {
+        switch (navigation->ask.kind) {
+        case ASK_NEW_FLOW: {
+            char *created = zist_flows_add(navigation->flows, text, &error);
+            if (!created) return error;
+            free(navigation->flow_selected);
+            navigation->flow_selected = created;
+            if (activate_flow(navigation, created)) navigation->callbacks.show_graph(navigation->callbacks.context);
+            break;
+        }
+        case ASK_RENAME_FLOW:
+            if (!zist_flows_rename(navigation->flows, navigation->ask.name, text, &error)) return error;
+            break;
+        case ASK_TRASH_FLOW:
+            if (zist_flows_remove(navigation->flows, navigation->ask.name, &error)) {
+                if (navigation->flow_selected && !strcmp(navigation->flow_selected, navigation->ask.name)) {
+                    replace_text(&navigation->flow_selected, NULL);
+                }
+            }
+            navigation->status = error;
+            break;
+        case ASK_TRASH_DOCUMENT:
+            if (navigation->library.root &&
+                zist_flows_trash_document(navigation->flows, zist_flows_active(navigation->flows),
+                                          navigation->ask.document, navigation->ask.path, &error)) {
+                navigation->callbacks.document_removed(navigation->library.root, navigation->ask.path,
+                                                       navigation->callbacks.context);
+                const char *selected = navigation->selected[TAB_LIBRARY];
+                if (selected && !strcmp(selected, navigation->ask.path)) {
+                    replace_text(&navigation->selected[TAB_LIBRARY], NULL);
+                }
+                load_library(navigation);
+            }
+            navigation->status = error;
+            break;
+        case ASK_NONE:
+            break;
+        }
+    }
+    clear_ask(navigation);
+    invalidate(navigation);
+    return NULL;
 }
 
-/** Open a flow form in the Flows tab; Rename and trash act on the shown flow. */
-static void open_form(Zist_Navigation *navigation, FormMode mode)
-{
-    const Zist_FlowInfo *info = shown_flow(navigation);
-    if (mode != FORM_CREATE && (!info || !replace_text(&navigation->flow_selected, info->name))) return;
-    clear_form(navigation);
-    navigation->form.mode = mode;
-    if (mode == FORM_RENAME) replace_text(&navigation->form.name, navigation->flow_selected);
-    open_tab(navigation, TAB_FLOWS);
-}
-
-/** Open the New flow form. */
+/** Open the New flow prompt. */
 static void new_flow_clicked(Ca_Button *button, void *context)
 {
     (void)button;
-    open_form(context, FORM_CREATE);
+    Zist_Navigation *navigation = context;
+    open_tab(navigation, TAB_FLOWS);
+    ask_user(navigation, ASK_NEW_FLOW, NULL, NULL, ZIST_INSTRUCTION);
 }
 
-/** Open the Rename form. */
+/** Open the Rename prompt for the shown flow. */
 static void rename_clicked(Ca_Button *button, void *context)
 {
     (void)button;
-    open_form(context, FORM_RENAME);
+    Zist_Navigation *navigation = context;
+    const Zist_FlowInfo *info = shown_flow(navigation);
+    if (info) ask_user(navigation, ASK_RENAME_FLOW, info->name, NULL, ZIST_INSTRUCTION);
 }
 
-/** Open the trash confirmation. */
+/** Open the trash confirmation for the shown flow. */
 static void delete_clicked(Ca_Button *button, void *context)
 {
     (void)button;
-    open_form(context, FORM_DELETE);
+    Zist_Navigation *navigation = context;
+    const Zist_FlowInfo *info = shown_flow(navigation);
+    if (info) ask_user(navigation, ASK_TRASH_FLOW, info->name, NULL, ZIST_INSTRUCTION);
 }
 
 /** Copy the shown flow and select the copy. */
@@ -736,6 +764,84 @@ static void graph_clicked(Ca_Button *button, void *context)
     if (info && activate_flow(navigation, info->name)) navigation->callbacks.show_graph(navigation->callbacks.context);
 }
 
+/** Export the flow named by the pending transfer into the chosen folder. */
+static void export_folder_chosen(const char *const *paths, size_t count, void *context)
+{
+    Zist_Navigation *navigation = context;
+    if (navigation->closed || count == 0 || !navigation->transfer) return;
+    const char *error;
+    char *exported = zist_flows_export(navigation->flows, navigation->transfer, paths[0], &error);
+    if (exported) {
+        char message[ZIST_FLOW_NAME_LIMIT + 32];
+        snprintf(message, sizeof(message), "Exported “%s”", navigation->transfer);
+        zist_dialog_show(navigation->dialogs, &(Zist_DialogDesc){
+            .title = "Export flow", .heading = message,
+            .message = "The flow was saved as a folder. Import it on another machine, or share the folder.",
+            .detail = exported, .confirm = "OK"});
+        navigation->status = NULL;
+    } else {
+        navigation->status = error;
+    }
+    free(exported);
+    replace_text(&navigation->transfer, NULL);
+    invalidate(navigation);
+}
+
+/** Import the flow folder the user chose and select it. */
+static void import_folder_chosen(const char *const *paths, size_t count, void *context)
+{
+    Zist_Navigation *navigation = context;
+    if (navigation->closed || count == 0) return;
+    const char *error;
+    char *name = zist_flows_import(navigation->flows, paths[0], &error);
+    if (name) {
+        free(navigation->flow_selected);
+        navigation->flow_selected = name;
+        navigation->status = NULL;
+    } else {
+        navigation->status = error;
+        zist_dialog_show(navigation->dialogs, &(Zist_DialogDesc){
+            .title = "Import flow", .heading = "Could not import this flow", .message = error,
+            .detail = paths[0], .confirm = "OK"});
+    }
+    invalidate(navigation);
+}
+
+/** Open the folder chooser for a flow transfer, starting at the user's home or the last project. */
+static bool choose_transfer_folder(Zist_Navigation *navigation, const char *title, const char *confirm,
+                                   Ca_FileBrowserFn chosen)
+{
+    if (!navigation->picker) navigation->picker = ca_file_browser_create(navigation->instance);
+    return navigation->picker && ca_file_browser_show(navigation->picker, &(Ca_FileBrowserDesc){
+        .mode = CA_FILE_BROWSER_SELECT_FOLDER, .title = title, .confirm_label = confirm,
+        .initial_path = navigation->project.root, .on_confirm = chosen, .user_data = navigation,
+    });
+}
+
+/** Choose a folder to export the shown flow into. */
+static void export_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Navigation *navigation = context;
+    const Zist_FlowInfo *info = shown_flow(navigation);
+    if (!info || !replace_text(&navigation->transfer, info->name)) return;
+    if (!choose_transfer_folder(navigation, "Export flow to folder", "Export here", export_folder_chosen)) {
+        navigation->status = "Could not open the folder picker";
+        invalidate(navigation);
+    }
+}
+
+/** Choose the folder of a flow to import. */
+static void import_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Navigation *navigation = context;
+    if (!choose_transfer_folder(navigation, "Import flow: choose its folder", "Import", import_folder_chosen)) {
+        navigation->status = "Could not open the folder picker";
+        invalidate(navigation);
+    }
+}
+
 /** Run a flow row's context-menu action on that flow. */
 static void flow_menu_selected(int item, void *context)
 {
@@ -745,88 +851,13 @@ static void flow_menu_selected(int item, void *context)
     switch (item) {
     case FLOW_MENU_USE: use_clicked(NULL, navigation); break;
     case FLOW_MENU_GRAPH: graph_clicked(NULL, navigation); break;
-    case FLOW_MENU_RENAME: open_form(navigation, FORM_RENAME); break;
+    case FLOW_MENU_RENAME: rename_clicked(NULL, navigation); break;
     case FLOW_MENU_DUPLICATE: duplicate_flow(navigation); break;
-    case FLOW_MENU_TRASH: open_form(navigation, FORM_DELETE); break;
+    case FLOW_MENU_EXPORT: export_clicked(NULL, navigation); break;
+    case FLOW_MENU_TRASH: delete_clicked(NULL, navigation); break;
     default: break;
     }
     invalidate(navigation);
-}
-
-/** Close the open flow form. */
-static void cancel_form_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    Zist_Navigation *navigation = context;
-    clear_form(navigation);
-    navigation->status = NULL;
-    invalidate(navigation);
-}
-
-/** Apply the open flow form: create and open, rename, or move to the trash. */
-static void submit_form(Zist_Navigation *navigation)
-{
-    const char *error = NULL;
-    const char *name = navigation->form.name ? navigation->form.name : "";
-    switch (navigation->form.mode) {
-    case FORM_CREATE: {
-        char *created = zist_flows_add(navigation->flows, name, &error);
-        if (created) {
-            free(navigation->flow_selected);
-            navigation->flow_selected = created;
-            clear_form(navigation);
-            if (activate_flow(navigation, created)) navigation->callbacks.show_graph(navigation->callbacks.context);
-        }
-        break;
-    }
-    case FORM_RENAME: {
-        const Zist_FlowInfo *info = shown_flow(navigation);
-        if (info && zist_flows_rename(navigation->flows, info->name, name, &error)) clear_form(navigation);
-        break;
-    }
-    case FORM_DELETE: {
-        const Zist_FlowInfo *info = shown_flow(navigation);
-        if (info && zist_flows_remove(navigation->flows, info->name, &error)) {
-            clear_form(navigation);
-            replace_text(&navigation->flow_selected, NULL);
-        }
-        break;
-    }
-    default:
-        return;
-    }
-    navigation->status = error;
-    invalidate(navigation);
-}
-
-/** Apply the open flow form from its primary button. */
-static void submit_form_clicked(Ca_Button *button, void *context)
-{
-    (void)button;
-    submit_form(context);
-}
-
-/** Draw a form's Cancel and primary buttons. */
-static void draw_form_buttons(Zist_Navigation *navigation, const char *label, const char *style)
-{
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-buttons"});
-    ca_btn_begin(&(Ca_BtnDesc){.text = "Cancel", .style = "zist-button",
-        .on_click = cancel_form_clicked, .click_data = navigation});
-    ca_btn_end();
-    ca_btn_begin(&(Ca_BtnDesc){.text = label, .style = style,
-        .on_click = submit_form_clicked, .click_data = navigation});
-    ca_btn_end();
-    ca_div_end();
-}
-
-/** Draw the name field of the Create and Rename forms and focus it. */
-static void draw_name_field(Zist_Navigation *navigation, const char *placeholder)
-{
-    navigation->form.input = ca_input(&(Ca_InputDesc){
-        .text = navigation->form.name ? navigation->form.name : "", .placeholder = placeholder, .height = 26,
-        .max_length = ZIST_FLOW_NAME_LIMIT, .style = "zist-input", .on_change = form_changed, .change_data = navigation,
-    });
-    if (navigation->form.input) ca_input_focus(navigation->form.input);
 }
 
 /** Draw the filtered flow rows, each with a context menu. */
@@ -892,56 +923,43 @@ static void build_flow_card(Ca_Div *div, void *context)
 {
     (void)div;
     Zist_Navigation *navigation = context;
-    if (navigation->form.mode != FORM_CREATE) navigation->form.input = NULL;
     const Zist_FlowInfo *info = shown_flow(navigation);
     if (!info) return;
     bool is_active = !strcmp(info->name, zist_flows_active(navigation->flows));
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-details"});
-    if (navigation->form.mode == FORM_RENAME) {
-        ca_text(&(Ca_TextDesc){.text = "Rename flow", .style = "zist-flow-title"});
-        draw_name_field(navigation, "Flow name");
-        draw_form_buttons(navigation, "Rename", "zist-button primary");
-    } else if (navigation->form.mode == FORM_DELETE) {
-        char prompt[ZIST_FLOW_NAME_LIMIT + 48];
-        snprintf(prompt, sizeof(prompt), "Move “%s” to the trash?", info->name);
-        ca_text(&(Ca_TextDesc){.text = prompt, .wrap = true, .style = "zist-flow-title"});
-        ca_text(&(Ca_TextDesc){.text = "Its graph, instructions, and skills move to ~/.zist/trash, "
-                               "where you can restore them.", .wrap = true, .style = "zist-flow-detail"});
-        draw_form_buttons(navigation, "Move to trash", "zist-button danger");
-    } else {
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-heading"});
-        ca_text(&(Ca_TextDesc){.text = info->name, .style = "zist-flow-title"});
-        if (is_active) ca_text(&(Ca_TextDesc){.text = "Active", .style = "zist-flow-badge"});
-        ca_div_end();
-        ca_text(&(Ca_TextDesc){.text = info->summary, .wrap = true, .style = "zist-flow-detail"});
-        size_t instructions, skills;
-        count_library(navigation, info->name, &instructions, &skills);
-        char counts[96];
-        snprintf(counts, sizeof(counts), "%zu %s  ·  %zu %s", instructions,
-                 instructions == 1 ? "instruction" : "instructions", skills, skills == 1 ? "skill" : "skills");
-        ca_text(&(Ca_TextDesc){.text = counts, .style = "zist-nav-path"});
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-actions"});
-        if (!is_active) {
-            Ca_Button *use = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CHECK "  Use",
-                .style = "zist-button primary", .on_click = use_clicked, .click_data = navigation});
-            ca_btn_end();
-            ca_tooltip_for_widget(use, &(Ca_TooltipDesc){.text = "Send chat messages through this flow"});
-        }
-        ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph",
-            .style = is_active ? "zist-button primary" : "zist-button", .on_click = graph_clicked,
-            .click_data = navigation});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-heading"});
+    ca_text(&(Ca_TextDesc){.text = info->name, .style = "zist-flow-title"});
+    if (is_active) ca_text(&(Ca_TextDesc){.text = "Active", .style = "zist-flow-badge"});
+    ca_div_end();
+    ca_text(&(Ca_TextDesc){.text = info->summary, .wrap = true, .style = "zist-flow-detail"});
+    size_t instructions, skills;
+    count_library(navigation, info->name, &instructions, &skills);
+    char counts[96];
+    snprintf(counts, sizeof(counts), "%zu %s  ·  %zu %s", instructions,
+             instructions == 1 ? "instruction" : "instructions", skills, skills == 1 ? "skill" : "skills");
+    ca_text(&(Ca_TextDesc){.text = counts, .style = "zist-nav-path"});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-actions"});
+    if (!is_active) {
+        Ca_Button *use = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_CHECK "  Use",
+            .style = "zist-button primary", .on_click = use_clicked, .click_data = navigation});
         ca_btn_end();
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-flow-spacer"});
-        ca_div_end();
-        icon_button(CA_ICON_NF_COD_EDIT, "Rename", "zist-button icon", rename_clicked, navigation);
-        icon_button(CA_ICON_NF_COD_COPY, "Duplicate", "zist-button icon", duplicate_clicked, navigation);
-        icon_button(CA_ICON_NF_COD_TRASH, "Move to trash", "zist-button icon danger", delete_clicked, navigation);
-        ca_div_end();
+        ca_tooltip_for_widget(use, &(Ca_TooltipDesc){.text = "Send chat messages through this flow"});
     }
+    ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph",
+        .style = is_active ? "zist-button primary" : "zist-button", .on_click = graph_clicked,
+        .click_data = navigation});
+    ca_btn_end();
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-flow-spacer"});
+    ca_div_end();
+    icon_button(CA_ICON_NF_COD_EDIT, "Rename", "zist-button icon", rename_clicked, navigation);
+    icon_button(CA_ICON_NF_COD_COPY, "Duplicate", "zist-button icon", duplicate_clicked, navigation);
+    icon_button(CA_ICON_NF_COD_EXPORT, "Export to a folder", "zist-button icon", export_clicked, navigation);
+    icon_button(CA_ICON_NF_COD_TRASH, "Move to trash", "zist-button icon danger", delete_clicked, navigation);
+    ca_div_end();
     ca_div_end();
 }
 
-/** Draw the Flows tab: search, the New flow form, the list, and the details card. */
+/** Draw the Flows tab: search, the list, and the details card. */
 static void draw_flows(Zist_Navigation *navigation)
 {
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-search"});
@@ -949,19 +967,8 @@ static void draw_flows(Zist_Navigation *navigation)
         .placeholder = CA_ICON_NF_COD_SEARCH "  Search flows", .height = 26, .max_length = 128, .style = "zist-input",
         .on_change = search_changed, .change_data = navigation});
     ca_div_end();
-    if (navigation->focus_search && navigation->search && navigation->form.mode == FORM_NONE) {
-        ca_input_focus(navigation->search);
-    }
+    if (navigation->focus_search && navigation->search) ca_input_focus(navigation->search);
     navigation->focus_search = false;
-    if (navigation->form.mode == FORM_CREATE) {
-        ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-form"});
-        ca_text(&(Ca_TextDesc){.text = "New flow", .style = "zist-flow-title"});
-        ca_text(&(Ca_TextDesc){.text = "Starts as Chat → one agent, with its own instructions and skills.",
-                               .wrap = true, .style = "zist-flow-detail"});
-        draw_name_field(navigation, "Flow name");
-        draw_form_buttons(navigation, "Create", "zist-button primary");
-        ca_div_end();
-    }
     navigation->flow_list = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-list zist-scroll"});
     ca_div_end();
     navigation->flow_card = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-flow-card"});
@@ -999,7 +1006,11 @@ static void draw_header(Zist_Navigation *navigation)
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-nav-header"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-nav-heading"});
     ca_text(&(Ca_TextDesc){.text = tab_titles[tab], .style = "zist-nav-title"});
-    if (tab == TAB_FLOWS) icon_button(CA_ICON_NF_COD_ADD, "New flow", "zist-button icon", new_flow_clicked, navigation);
+    if (tab == TAB_FLOWS) {
+        icon_button(CA_ICON_NF_COD_ADD, "New flow", "zist-button icon", new_flow_clicked, navigation);
+        icon_button(CA_ICON_NF_COD_FOLDER_OPENED, "Import a flow from a folder", "zist-button icon", import_clicked,
+                    navigation);
+    }
     icon_button(CA_ICON_NF_COD_REFRESH, "Refresh", "zist-button icon", refresh_clicked, navigation);
     if (tab == TAB_FILES) {
         icon_button(CA_ICON_NF_COD_FOLDER_OPENED, "Open project folder", "zist-button icon", choose_folder, navigation);
@@ -1039,7 +1050,6 @@ static void build_pane(Ca_Div *pane, void *context)
     navigation->search = NULL;
     navigation->flow_list = NULL;
     navigation->flow_card = NULL;
-    navigation->form.input = NULL;
     navigation->create.input = NULL;
     apply_pending(navigation);
     draw_header(navigation);
@@ -1058,12 +1068,13 @@ static void build_pane(Ca_Div *pane, void *context)
     }
 }
 
-Zist_Navigation *zist_navigation_create(Ca_Instance *instance, const char *directory, Zist_FlowStore *flows,
-                                        const Zist_NavigationCallbacks *callbacks)
+Zist_Navigation *zist_navigation_create(Ca_Instance *instance, Zist_Dialogs *dialogs, const char *directory,
+                                        Zist_FlowStore *flows, const Zist_NavigationCallbacks *callbacks)
 {
     Zist_Navigation *navigation = calloc(1, sizeof(*navigation));
     if (!navigation) return NULL;
     navigation->instance = instance;
+    navigation->dialogs = dialogs;
     navigation->flows = flows;
     navigation->callbacks = *callbacks;
     ca_dyn_array_init(&navigation->instructions, sizeof(Zist_ProjectDocument));
@@ -1131,15 +1142,22 @@ void zist_navigation_command(Zist_Navigation *navigation, Zist_NavigationCommand
         open_tab(navigation, TAB_LIBRARY);
         break;
     case ZIST_NAV_NEW_FLOW:
-        open_form(navigation, FORM_CREATE);
+        new_flow_clicked(NULL, navigation);
         break;
     case ZIST_NAV_RENAME_FLOW:
     case ZIST_NAV_DUPLICATE_FLOW:
+    case ZIST_NAV_EXPORT_FLOW:
     case ZIST_NAV_TRASH_FLOW:
         if (!replace_text(&navigation->flow_selected, zist_flows_active(navigation->flows))) return;
-        if (command == ZIST_NAV_RENAME_FLOW) open_form(navigation, FORM_RENAME);
-        else if (command == ZIST_NAV_TRASH_FLOW) open_form(navigation, FORM_DELETE);
+        open_tab(navigation, TAB_FLOWS);
+        if (command == ZIST_NAV_RENAME_FLOW) rename_clicked(NULL, navigation);
+        else if (command == ZIST_NAV_TRASH_FLOW) delete_clicked(NULL, navigation);
+        else if (command == ZIST_NAV_EXPORT_FLOW) export_clicked(NULL, navigation);
         else duplicate_flow(navigation);
+        break;
+    case ZIST_NAV_IMPORT_FLOW:
+        open_tab(navigation, TAB_FLOWS);
+        import_clicked(NULL, navigation);
         break;
     case ZIST_NAV_NEW_INSTRUCTION:
         start_create(navigation, ZIST_INSTRUCTION);
@@ -1172,20 +1190,6 @@ bool zist_navigation_key(Zist_Navigation *navigation, const Ca_Event *event)
         }
         return true;
     }
-    if (escape && navigation->trash.path) {
-        cancel_trash_clicked(NULL, navigation);
-        return true;
-    }
-    if (navigation->form.mode == FORM_NONE) return false;
-    bool typing = navigation->form.input && ca_input_is_focused(navigation->form.input);
-    if (enter && typing) {
-        submit_form(navigation);
-        return true;
-    }
-    if (escape && (typing || navigation->form.mode == FORM_DELETE)) {
-        cancel_form_clicked(NULL, navigation);
-        return true;
-    }
     return false;
 }
 
@@ -1196,7 +1200,7 @@ const char *zist_navigation_root(const Zist_Navigation *navigation)
 
 bool zist_navigation_is_editing(const Zist_Navigation *navigation)
 {
-    return navigation && (navigation->create.active || navigation->trash.path || navigation->form.mode != FORM_NONE);
+    return navigation && navigation->create.active;
 }
 
 void zist_navigation_close_picker(Zist_Navigation *navigation)
@@ -1214,8 +1218,8 @@ void zist_navigation_destroy(Zist_Navigation *navigation)
     clear_flow_rows(navigation);
     for (size_t i = 0; i < TAB_COUNT; ++i) free(navigation->selected[i]);
     clear_create(navigation);
-    clear_trash(navigation);
-    clear_form(navigation);
+    clear_ask(navigation);
+    free(navigation->transfer);
     free(navigation->pending_root);
     free(navigation->query);
     free(navigation->flow_selected);

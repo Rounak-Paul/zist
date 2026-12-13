@@ -1,0 +1,9 @@
+# Dialogs
+
+- `src/dialog.c/h` (`Zist_Dialogs`) is the one place that shows confirmations, prompts, and notices. Each is a small Causality window (`ca_window_create`, content built with `ca_div_set_builder`, like `Ca_FileBrowser`), so nothing is clipped by a pane. The editor owns the service and hands it to navigation and the file workspace.
+- `zist_dialog_show(&Zist_DialogDesc{title, heading, message, detail, confirm, cancel, danger, prompt, text, placeholder, max_length, on_result, context})` copies the strings. A NULL `cancel` makes a notice. One dialog is open at a time; the rest queue and open from `zist_dialogs_tick` (called by the editor tick) after the previous window is gone.
+- `on_result(confirmed, text, context)` runs exactly once, except when the service is closed at shutdown. For a confirmed prompt it may return an error string, which is shown in the dialog and keeps it open (used for invalid or taken flow names). Closing the window counts as Cancel. Do not keep heap state that only `on_result` frees; `zist_dialogs_close` skips callbacks.
+- Window height is estimated from the text (`dialog_height`), 440px wide. Keys: the editor's key handler calls `zist_dialogs_key` first; Escape cancels, Enter confirms (a prompt confirms through the input's `on_submit`).
+- Users: Flows (New, Rename, Move to trash, export result, import error), Library (Move to trash), file workspace (discard a dirty tab; close the window with unsaved files, which sets `force_close` and re-closes).
+- Dialogs are not modal: the main window stays usable, so handlers re-resolve their subject by name or tab id at answer time.
+- `zist_dialogs_close` runs from `zist_editor_close` so no dialog window outlives the main window; the harness for visual checks can read the current dialog's window from the first fields of `Zist_Dialogs`.

@@ -238,6 +238,108 @@ static char *default_document(void)
     return json;
 }
 
+static const char implementation_name[] = "Implementation";
+
+static const struct {
+    const char *path, *content;
+} implementation_instructions[] = {
+    {"instructions/plan.md",
+     "# Planner\n\n"
+     "You are the planning stage of a three-stage pipeline: plan, implement, review. You may only read the project.\n\n"
+     "1. Work out what the user's message asks for. Read the relevant code before deciding anything.\n"
+     "2. If the request is ambiguous, state the assumption you made instead of asking a question.\n"
+     "3. Reply with a plan the implementer can follow without further context:\n"
+     "   - Goal: one or two sentences.\n"
+     "   - Files to change or create, with what changes in each.\n"
+     "   - Ordered steps, including edge cases, error handling, and tests to add or run.\n"
+     "   - Risks and anything that must not be touched.\n\n"
+     "Do not write the implementation. Keep the plan concrete and as small as the task allows.\n"},
+    {"instructions/implement.md",
+     "# Implementer\n\n"
+     "You are the implementation stage of a three-stage pipeline: plan, implement, review.\n\n"
+     "Your prompt holds the user's original request, followed by the planner's plan. Carry out the plan in the "
+     "project: make the edits, follow the surrounding code's conventions, and run the build or tests when they "
+     "exist. If the plan conflicts with the code you find, prefer the user's request and say what you changed.\n\n"
+     "Finish with a short report: files changed, commands run and their results, and anything left undone.\n"},
+    {"instructions/review.md",
+     "# Reviewer\n\n"
+     "You are the final stage of a three-stage pipeline: plan, implement, review. You may only read the project.\n\n"
+     "Your prompt holds the user's request, the plan, and the implementer's report. Inspect the actual changes "
+     "(for example with git diff) rather than trusting the report. Check that:\n"
+     "- the request is fully satisfied and the plan was followed;\n"
+     "- the code is correct and free of bugs, including edge cases, error paths, and resource leaks;\n"
+     "- the approach is sound and not needlessly complex or slow;\n"
+     "- builds and tests were run and pass, or say what could not be verified.\n\n"
+     "Reply with a verdict: APPROVED, or CHANGES NEEDED followed by a list of concrete problems, each with the file "
+     "and line. Do not modify any files.\n"},
+};
+
+/** Build the plan (Codex) → implement (Claude) → review (Codex) pipeline. */
+static bool implementation_workflow(Zist_Workflow *workflow)
+{
+    zist_workflow_clear(workflow);
+    Zist_WorkflowNode *chat = zist_workflow_add(workflow, ZIST_NODE_CHAT, 40, 200, NULL, NULL);
+    if (!chat) return false;
+    char chat_key[ZIST_NODE_KEY_SIZE];
+    snprintf(chat_key, sizeof(chat_key), "%s", chat->key);
+
+    char keys[8][ZIST_NODE_KEY_SIZE];
+    static const struct {
+        Zist_NodeKind kind;
+        float x, y;
+        const char *title, *source;
+        Zist_AgentProvider provider;
+        Zist_AgentAccess access;
+    } plan[] = {
+        {ZIST_NODE_DOCUMENT, 300, 0, "Plan instructions", "instructions/plan.md", 0, 0},
+        {ZIST_NODE_AGENT, 300, 200, "Planner", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_READ},
+        {ZIST_NODE_CONCAT, 560, 200, "Request + plan", NULL, 0, 0},
+        {ZIST_NODE_DOCUMENT, 820, 0, "Implement instructions", "instructions/implement.md", 0, 0},
+        {ZIST_NODE_AGENT, 820, 200, "Implementer", NULL, ZIST_PROVIDER_CLAUDE, ZIST_ACCESS_EDIT},
+        {ZIST_NODE_CONCAT, 1080, 200, "Plan + result", NULL, 0, 0},
+        {ZIST_NODE_DOCUMENT, 1340, 0, "Review instructions", "instructions/review.md", 0, 0},
+        {ZIST_NODE_AGENT, 1340, 200, "Reviewer", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_READ},
+    };
+    for (size_t i = 0; i < 8; ++i) {
+        Zist_WorkflowNode *node = zist_workflow_add(workflow, plan[i].kind, plan[i].x, plan[i].y, plan[i].title,
+                                                    plan[i].source);
+        if (!node) return false;
+        if (plan[i].kind == ZIST_NODE_AGENT) {
+            node->agent.provider = plan[i].provider;
+            node->agent.access = plan[i].access;
+        }
+        snprintf(keys[i], sizeof(keys[i]), "%s", node->key);
+    }
+    enum { PLAN_DOC, PLANNER, REQUEST_PLAN, IMPL_DOC, IMPLEMENTER, PLAN_RESULT, REVIEW_DOC, REVIEWER };
+    const struct {
+        const char *from, *to;
+        int input;
+    } links[] = {
+        {chat_key, keys[PLANNER], ZIST_AGENT_PROMPT},
+        {keys[PLAN_DOC], keys[PLANNER], ZIST_AGENT_INSTRUCTIONS},
+        {chat_key, keys[REQUEST_PLAN], 0},
+        {keys[PLANNER], keys[REQUEST_PLAN], 1},
+        {keys[REQUEST_PLAN], keys[IMPLEMENTER], ZIST_AGENT_PROMPT},
+        {keys[IMPL_DOC], keys[IMPLEMENTER], ZIST_AGENT_INSTRUCTIONS},
+        {keys[REQUEST_PLAN], keys[PLAN_RESULT], 0},
+        {keys[IMPLEMENTER], keys[PLAN_RESULT], 1},
+        {keys[PLAN_RESULT], keys[REVIEWER], ZIST_AGENT_PROMPT},
+        {keys[REVIEW_DOC], keys[REVIEWER], ZIST_AGENT_INSTRUCTIONS},
+    };
+    for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); ++i)
+        if (!zist_workflow_rewire(workflow, links[i].from, links[i].to, links[i].input, NULL, 0)) return false;
+    return true;
+}
+
+static char *implementation_document(void)
+{
+    Zist_Workflow workflow;
+    zist_workflow_init(&workflow);
+    char *json = implementation_workflow(&workflow) ? zist_workflow_serialize(&workflow) : NULL;
+    zist_workflow_destroy(&workflow);
+    return json;
+}
+
 /** Remove a folder tree this store created, such as an incomplete copy. Links are unlinked, never followed. */
 static void remove_tree(const char *path, unsigned depth)
 {
@@ -328,6 +430,8 @@ static bool ensure_active(Zist_FlowStore *store)
     if (!store->entries.count) {
         const char *error;
         char *created = zist_flows_add(store, default_name, &error);
+        free(created);
+        created = zist_flows_add(store, implementation_name, &error);
         free(created);
         if (!store->entries.count) return false;
     }
@@ -429,6 +533,17 @@ bool zist_flows_activate(Zist_FlowStore *store, const char *name, const char **e
     return activated;
 }
 
+/** Write the Implementation flow's instruction documents. */
+static bool write_implementation_instructions(Zist_FlowStore *store, const char *name)
+{
+    for (size_t i = 0; i < sizeof(implementation_instructions) / sizeof(implementation_instructions[0]); ++i) {
+        char path[ZIST_FLOW_NAME_LIMIT + 64];
+        snprintf(path, sizeof(path), "%s/%s", name, implementation_instructions[i].path);
+        if (!zist_project_write_data(&store->flows, path, implementation_instructions[i].content)) return false;
+    }
+    return true;
+}
+
 char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error)
 {
     *error = "Use a name of up to 64 characters without / \\ : * ? \" < > |";
@@ -436,7 +551,8 @@ char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error
     *error = "Could not create the flow";
     char *folder = join(store->flows.root, name);
     char *path = document_path(name);
-    char *json = default_document();
+    bool preset = name && !strcmp(name, implementation_name);
+    char *json = preset ? implementation_document() : default_document();
     char *created = NULL;
     uv_fs_t request;
     int result = folder && path && json ? uv_fs_mkdir(NULL, &request, folder, 0755, NULL) : UV_ENOMEM;
@@ -449,7 +565,8 @@ char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error
         snprintf(skills, sizeof(skills), "%s/skills", name);
         if (zist_project_ensure_directory(&store->flows, instructions) &&
             zist_project_ensure_directory(&store->flows, skills) &&
-            zist_project_write_data(&store->flows, path, json)) {
+            zist_project_write_data(&store->flows, path, json) &&
+            (!preset || write_implementation_instructions(store, name))) {
             created = copy_text(name);
             *error = NULL;
         } else {
@@ -560,6 +677,215 @@ char *zist_flows_duplicate(Zist_FlowStore *store, const char *name, const char *
         scan(store);
         emit(store, ZIST_FLOWS_CHANGED, created, NULL);
     }
+    return created;
+}
+
+/** Report whether path is a directory, without following a final link. */
+static bool is_directory(const char *path)
+{
+    uv_fs_t request;
+    bool folder = uv_fs_lstat(NULL, &request, path, NULL) >= 0 && (request.statbuf.st_mode & MODE_TYPE) == MODE_DIRECTORY;
+    uv_fs_req_cleanup(&request);
+    return folder;
+}
+
+/** Report whether path is a regular file, without following a final link. */
+static bool is_file(const char *path)
+{
+    uv_fs_t request;
+    bool file = uv_fs_lstat(NULL, &request, path, NULL) >= 0 && (request.statbuf.st_mode & MODE_TYPE) == MODE_FILE;
+    uv_fs_req_cleanup(&request);
+    return file;
+}
+
+/** Return the first of "<stem>", "<stem> 2", "<stem> 3"... that names no entry in parent, or NULL. */
+static char *unused_name(const char *parent, const char *stem)
+{
+    char candidate[ZIST_FLOW_NAME_LIMIT + 1];
+    for (int number = 1; number <= COPY_SUFFIX_LIMIT; ++number) {
+        char suffix[16] = "";
+        if (number > 1) snprintf(suffix, sizeof(suffix), " %d", number);
+        size_t room = ZIST_FLOW_NAME_LIMIT - strlen(suffix);
+        int length = (int)(strlen(stem) < room ? strlen(stem) : room);
+        while (length > 0 && ((unsigned char)stem[length] & 0xC0) == 0x80) --length;
+        snprintf(candidate, sizeof(candidate), "%.*s%s", length, stem, suffix);
+        char *path = join(parent, candidate);
+        if (!path) return NULL;
+        bool taken = exists(path);
+        free(path);
+        if (!taken) return copy_text(candidate);
+    }
+    return NULL;
+}
+
+/** Create a staging folder inside parent from a "<prefix>XXXXXX" template and return its owned path. */
+static char *make_staging(const char *parent, const char *prefix)
+{
+    char template[64];
+    snprintf(template, sizeof(template), "%sXXXXXX", prefix);
+    char *pattern = join(parent, template);
+    char *staging = NULL;
+    uv_fs_t request;
+    if (pattern && uv_fs_mkdtemp(NULL, &request, pattern, NULL) >= 0) staging = copy_text(request.path);
+    if (pattern) uv_fs_req_cleanup(&request);
+    free(pattern);
+    return staging;
+}
+
+char *zist_flows_export(Zist_FlowStore *store, const char *name, const char *directory, const char **error)
+{
+    *error = "Could not export the flow";
+    if (!zist_flows_find(store, name)) {
+        *error = "This flow no longer exists";
+        return NULL;
+    }
+    if (!directory || !is_directory(directory)) {
+        *error = "Choose an existing folder to export into";
+        return NULL;
+    }
+    emit(store, ZIST_FLOWS_WILL_CHANGE, name, NULL);
+    char *source = join(store->flows.root, name);
+    char *chosen = unused_name(directory, name);
+    char *staging = source && chosen ? make_staging(directory, ".zist-export-") : NULL;
+    char *target = chosen ? join(directory, chosen) : NULL;
+    char *exported = NULL;
+    if (staging && target) {
+        if (copy_tree(source, staging, 0) && (!strcmp(chosen, name) || rename_document(staging, name, chosen) >= 0) &&
+            !exists(target) && move_path(staging, target) >= 0) {
+            exported = target;
+            target = NULL;
+        } else {
+            remove_tree(staging, 0);
+        }
+    }
+    free(source);
+    free(chosen);
+    free(staging);
+    free(target);
+    if (exported) *error = NULL;
+    return exported;
+}
+
+/** Read a small text file into an owned string, or return NULL when it is missing, large, or not text. */
+static char *read_text(const char *path)
+{
+    enum { IMPORT_LIMIT = 4 * 1024 * 1024 };
+    FILE *file = fopen(path, "rb");
+    if (!file) return NULL;
+    char *text = malloc(IMPORT_LIMIT + 1);
+    size_t size = text ? fread(text, 1, IMPORT_LIMIT + 1, file) : 0;
+    fclose(file);
+    if (!text || size > IMPORT_LIMIT || memchr(text, '\0', size)) {
+        free(text);
+        return NULL;
+    }
+    text[size] = '\0';
+    return text;
+}
+
+/** Find the one flow document directly inside a folder and return its owned stem, or NULL with an error. */
+static char *find_flow_stem(const char *directory, const char **error)
+{
+    uv_fs_t request;
+    if (uv_fs_scandir(NULL, &request, directory, 0, NULL) < 0) {
+        uv_fs_req_cleanup(&request);
+        *error = "Could not read this folder";
+        return NULL;
+    }
+    size_t extension = strlen(flow_extension);
+    char *stem = NULL;
+    size_t found = 0;
+    uv_dirent_t entry;
+    while (uv_fs_scandir_next(&request, &entry) != UV_EOF) {
+        size_t length = strlen(entry.name);
+        if (length <= extension || strcmp(entry.name + length - extension, flow_extension)) continue;
+        char *path = join(directory, entry.name);
+        bool file = path && is_file(path);
+        free(path);
+        if (!file) continue;
+        ++found;
+        if (!stem) {
+            stem = malloc(length - extension + 1);
+            if (stem) {
+                memcpy(stem, entry.name, length - extension);
+                stem[length - extension] = '\0';
+            }
+        }
+    }
+    uv_fs_req_cleanup(&request);
+    if (found != 1) {
+        free(stem);
+        stem = NULL;
+        *error = found ? "This folder holds more than one flow" : "No flow file (.zf) in this folder";
+    }
+    return stem;
+}
+
+char *zist_flows_import(Zist_FlowStore *store, const char *directory, const char **error)
+{
+    *error = "Could not import the flow";
+    if (!directory || !is_directory(directory)) {
+        *error = "Choose the folder of an exported flow";
+        return NULL;
+    }
+    char *stem = find_flow_stem(directory, error);
+    if (!stem) return NULL;
+    char *created = NULL;
+    char *document = NULL, *json = NULL, *name = NULL, *target = NULL, *staging = NULL;
+    char file[ZIST_FLOW_NAME_LIMIT + sizeof(flow_extension)];
+    Zist_Workflow workflow;
+    bool readable = false, copied = true;
+    if (!valid_flow_name(stem)) {
+        *error = "The flow file's name is not a valid flow name";
+        goto done;
+    }
+    snprintf(file, sizeof(file), "%s%s", stem, flow_extension);
+    document = join(directory, file);
+    json = document ? read_text(document) : NULL;
+    zist_workflow_init(&workflow);
+    readable = json && zist_workflow_parse(&workflow, json);
+    zist_workflow_destroy(&workflow);
+    if (!readable) {
+        *error = "This flow file could not be read";
+        goto done;
+    }
+    name = unused_name(store->flows.root, stem);
+    target = name ? join(store->flows.root, name) : NULL;
+    staging = target ? make_staging(store->flows.root, ".copy-") : NULL;
+    if (!staging) goto done;
+    char *staged_document = join(staging, file);
+    uv_fs_t copy;
+    copied = staged_document && uv_fs_copyfile(NULL, &copy, document, staged_document, UV_FS_COPYFILE_EXCL, NULL) >= 0;
+    if (staged_document) uv_fs_req_cleanup(&copy);
+    free(staged_document);
+    static const char *const libraries[] = {"instructions", "skills"};
+    for (size_t i = 0; copied && i < 2; ++i) {
+        char *from = join(directory, libraries[i]);
+        char *to = join(staging, libraries[i]);
+        uv_fs_t step;
+        copied = from && to && uv_fs_mkdir(NULL, &step, to, 0755, NULL) >= 0;
+        uv_fs_req_cleanup(&step);
+        if (copied && is_directory(from)) copied = copy_tree(from, to, 0);
+        free(from);
+        free(to);
+    }
+    if (copied && (!strcmp(stem, name) || rename_document(staging, stem, name) >= 0) && !exists(target) &&
+        move_path(staging, target) >= 0) {
+        created = name;
+        name = NULL;
+        *error = NULL;
+        scan(store);
+        emit(store, ZIST_FLOWS_CHANGED, created, NULL);
+    } else {
+        remove_tree(staging, 0);
+    }
+done:
+    free(stem);
+    free(document);
+    free(json);
+    free(name);
+    free(target);
+    free(staging);
     return created;
 }
 

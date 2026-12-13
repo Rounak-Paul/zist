@@ -6,6 +6,7 @@
 #include "chat.h"
 #include "file_workspace.h"
 #include "flow.h"
+#include "dialog.h"
 #include "graph_inspector.h"
 #include "markdown.h"
 #include "navigation.h"
@@ -34,7 +35,8 @@ static const char editor_css[] =
     ".zist-toolbar { width: 100%; min-height: 34px; padding: 5px 8px; gap: 2px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }"
     ".zist-toolbar-spacer { flex-grow: 1; min-width: 8px; }"
     ".zist-button.icon.on { color: var(--zist-accent); }"
-    ".zist-canvas-host { position: absolute; top: 44px; bottom: 28px; left: 0px; right: 0px; overflow: hidden; }"
+    ".zist-graph-body { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; min-width: 0px; overflow: hidden; }"
+    ".zist-canvas-host { height: 100%; flex-grow: 1; flex-basis: 0px; min-width: 220px; min-height: 0px; overflow: hidden; }"
     ".ca-ng-canvas.zist-canvas { flex-grow: 1; width: 100%; height: 100%; min-height: 0px;"
         " background: var(--zist-bg); overflow: hidden; }"
     ".ca-ng-grid { background: #11181a; }"
@@ -49,15 +51,14 @@ static const char editor_css[] =
     ".ca-ng-separator { background: var(--zist-edge); }"
     ".ca-ng-link { background: var(--zist-accent); }"
     ".ca-ng-wire.dimmed { opacity: 0.5; }"
-    ".zist-status { position: absolute; bottom: 0px; left: 0px; width: 100%; height: 24px; align-items: center; gap: 12px; padding: 0px 12px; background: var(--zist-surface); border-top-width: 1px; border-top-color: var(--zist-line); overflow: hidden; }"
+    ".zist-status { width: 100%; height: 24px; flex-shrink: 0; align-items: center; gap: 12px; padding: 0px 12px; background: var(--zist-surface); border-top-width: 1px; border-top-color: var(--zist-line); overflow: hidden; }"
     ".zist-count { color: var(--zist-muted); font-size: 10px; flex-shrink: 0; letter-spacing: 1px; }"
     ".zist-hint { color: var(--zist-faint); font-size: 10px; flex-grow: 1; min-width: 0px; text-align: right; }"
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
 enum { PAGE_CHAT, PAGE_GRAPH };
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 20 };
-enum { INSPECTOR_WIDTH = 272, CANVAS_MIN_WIDTH = 220 };
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 23 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
 typedef enum {
@@ -69,6 +70,7 @@ typedef enum {
 #else
 #define SHORTCUT(label, key) label "    Ctrl+" key
 #endif
+enum { REFIT_FRAMES = 3 };
 static const uint64_t save_delay_ns = 400000000ULL;
 
 static const Zist_NodeKind toolbar_kinds[] = {ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT};
@@ -88,20 +90,21 @@ struct Zist_Editor {
     Ca_Stylesheet *style;
     Zist_Workflow workflow;
     Ca_NodeGraph graph;
+    Zist_Dialogs *dialogs;
     Zist_Navigation *navigation;
     Zist_FileWorkspace *files;
     Zist_Runner *runner;
     Zist_Chat *chat;
     char *root, *flow, *flow_directory;
     Zist_FlowStore *flows;
-    Ca_Div *workspace, *graph_page, *header, *canvas, *footer;
+    Ca_Div *workspace, *graph_page, *canvas;
     Zist_GraphInspector *inspector;
     Ca_Label *count, *hint;
     Ca_Button *add_buttons[TOOLBAR_COUNT], *remove_button, *fit_button, *inspector_button;
     const char *save_error;
     uint64_t save_due;
-    float canvas_rect[4];
     bool closing, dirty, load_failed, inspector_hidden;
+    int refit_frames;
     struct ToolbarAction { Zist_Editor *editor; Zist_NodeKind kind; } add_actions[TOOLBAR_COUNT];
     struct MenuAction {
         Zist_Editor *editor;
@@ -219,6 +222,7 @@ static void load_flow(Zist_Editor *editor)
     if (editor->canvas) {
         refresh_views(editor);
         ca_node_graph_request_fit(&editor->graph);
+        editor->refit_frames = REFIT_FRAMES;
         ca_instance_request_frame_after(editor->instance, 0);
     }
 }
@@ -536,9 +540,6 @@ static void fit_clicked(Ca_Button *button, void *context)
     ca_node_graph_request_fit(&editor->graph);
 }
 
-/** Fit the canvas and the inspector between the graph header and footer while the Graph page is shown. */
-static void resize_canvas(void *context);
-
 /** Show or hide the inspector panel and give its space to the canvas. */
 static void toggle_inspector(Ca_Button *button, void *context)
 {
@@ -547,7 +548,6 @@ static void toggle_inspector(Ca_Button *button, void *context)
     editor->inspector_hidden = !editor->inspector_hidden;
     ca_set_hidden(zist_graph_inspector_div(editor->inspector), editor->inspector_hidden);
     update_controls(editor);
-    resize_canvas(editor);
 }
 
 /** Apply an inspector request to the model, the graph selection, or the workspace. */
@@ -577,6 +577,7 @@ static void inspector_event(const Zist_InspectorEvent *event, void *context)
 static void editor_key(const Ca_Event *event, void *context)
 {
     Zist_Editor *editor = context;
+    if (zist_dialogs_key(editor->dialogs, event)) return;
     if (event->window != editor->window || event->key.action != CA_PRESS) return;
 #ifdef __APPLE__
     const int primary = CA_MOD_SUPER;
@@ -726,6 +727,9 @@ static void install_menus(Zist_Editor *editor)
         {1, "Duplicate flow", COMMAND_NAVIGATION, ZIST_NAV_DUPLICATE_FLOW},
         {1, "Move flow to trash…", COMMAND_NAVIGATION, ZIST_NAV_TRASH_FLOW},
         {1, NULL, 0, 0},
+        {1, "Import flow…", COMMAND_NAVIGATION, ZIST_NAV_IMPORT_FLOW},
+        {1, "Export flow…", COMMAND_NAVIGATION, ZIST_NAV_EXPORT_FLOW},
+        {1, NULL, 0, 0},
         {1, "Library", COMMAND_NAVIGATION, ZIST_NAV_SHOW_LIBRARY},
         {1, "New instruction…", COMMAND_NAVIGATION, ZIST_NAV_NEW_INSTRUCTION},
         {1, "New skill…", COMMAND_NAVIGATION, ZIST_NAV_NEW_SKILL},
@@ -772,7 +776,7 @@ static void run_event(const Zist_RunEvent *event, void *context)
 static void build_graph_page(Zist_Editor *editor)
 {
     editor->graph_page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-page"});
-    editor->header = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-header"});
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-graph-header"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-toolbar"});
     for (size_t i = 0; i < TOOLBAR_COUNT; ++i) {
         editor->add_actions[i] = (struct ToolbarAction){.editor = editor, .kind = toolbar_kinds[i]};
@@ -806,10 +810,12 @@ static void build_graph_page(Zist_Editor *editor)
     ca_div_end();
     ca_div_end();
 
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-graph-body"});
     editor->canvas = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-canvas-host"});
     ca_div_end();
     editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, inspector_event, editor);
-    editor->footer = ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
+    ca_div_end();
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
     editor->count = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-count"});
     editor->hint = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-hint"});
     ca_div_end();
@@ -843,7 +849,7 @@ static bool build_shell(Zist_Editor *editor)
             [PAGE_CHAT] = {.label = CA_ICON_NF_COD_COMMENT_DISCUSSION "  Chat", .div = zist_chat_page(editor->chat)},
             [PAGE_GRAPH] = {.label = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph", .div = editor->graph_page},
         };
-        editor->files = zist_file_workspace_mount(editor->instance, editor->window, pages, 2, tabs,
+        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 2, tabs,
                                                   add_open_file, editor);
     }
     ca_div_end();
@@ -851,27 +857,6 @@ static bool build_shell(Zist_Editor *editor)
     ca_ui_end();
     if (editor->inspector) zist_graph_inspector_set_flow(editor->inspector, editor->flow);
     return navigation_mounted && editor->chat && editor->files && editor->inspector;
-}
-
-static void resize_canvas(void *context)
-{
-    Zist_Editor *editor = context;
-    if (editor->closing || !editor->files || zist_file_workspace_page(editor->files) != PAGE_GRAPH) return;
-    ca_signal_get(ca_div_size_signal(editor->graph_page));
-    ca_signal_get(ca_div_size_signal(editor->header));
-    ca_signal_get(ca_div_size_signal(editor->footer));
-    float width = ca_div_get_layout_width(editor->graph_page);
-    float height = ca_div_get_layout_height(editor->graph_page);
-    float top = ca_div_get_layout_height(editor->header);
-    float footer = ca_div_get_layout_height(editor->footer);
-    if (width <= 0 || height <= top + footer || top <= 0 || footer <= 0) return;
-    float panel = editor->inspector_hidden ? 0.0f : fminf((float)INSPECTOR_WIDTH, fmaxf(0.0f, width - CANVAS_MIN_WIDTH));
-    const float rect[4] = {0, top, width - panel, height - top - footer};
-    if (!memcmp(rect, editor->canvas_rect, sizeof(rect))) return;
-    memcpy(editor->canvas_rect, rect, sizeof(rect));
-    ca_div_set_absolute_rect(editor->canvas, rect[0], rect[1], rect[2], rect[3]);
-    if (panel > 0) ca_div_set_absolute_rect(zist_graph_inspector_div(editor->inspector), rect[2], top, panel, rect[3]);
-    ca_instance_request_frame_after(editor->instance, 0);
 }
 
 /** Close the project picker when its owning editor window closes. */
@@ -886,7 +871,7 @@ static Ca_Stylesheet *parse_styles(void)
 {
     const char *const sheets[] = {
         zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
-        zist_markdown_css, zist_chat_css,
+        zist_markdown_css, zist_chat_css, zist_dialog_css,
     };
     size_t size = 1;
     for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) size += strlen(sheets[i]);
@@ -923,7 +908,12 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         zist_editor_destroy(editor);
         return NULL;
     }
-    editor->navigation = zist_navigation_create(instance, directory, editor->flows, &(Zist_NavigationCallbacks){
+    editor->dialogs = zist_dialogs_create(instance);
+    if (!editor->dialogs) {
+        zist_editor_destroy(editor);
+        return NULL;
+    }
+    editor->navigation = zist_navigation_create(instance, editor->dialogs, directory, editor->flows, &(Zist_NavigationCallbacks){
         .add_document = add_document_node, .document_removed = forget_workspace_file, .open_file = open_workspace_file,
         .project_changed = project_changed, .show_graph = show_graph, .context = editor,
     });
@@ -946,15 +936,30 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     }
     ca_event_set_handler(instance, CA_EVENT_KEY, editor_key, editor);
     ca_event_set_handler(instance, CA_EVENT_WINDOW_CLOSE, editor_window_closed, editor);
-    ca_effect(instance, resize_canvas, editor);
     ca_instance_set_file_drop_handler(instance, files_dropped, editor);
     return editor;
 }
 
+/**
+ * Frame a freshly loaded graph once its page has been laid out. A hidden page measures the canvas at
+ * almost nothing, so the first fit would zoom out to the minimum; repeat it for a few frames after the
+ * Graph page appears, when the canvas has its real size.
+ */
+static void refit_graph(Zist_Editor *editor)
+{
+    bool shown = zist_file_workspace_page(editor->files) == PAGE_GRAPH;
+    if (!shown || editor->refit_frames <= 0) return;
+    --editor->refit_frames;
+    ca_node_graph_request_fit(&editor->graph);
+    ca_div_invalidate(editor->canvas);
+    ca_instance_request_frame_after(editor->instance, 0);
+}
+
 void zist_editor_tick(Zist_Editor *editor)
 {
+    refit_graph(editor);
+    zist_dialogs_tick(editor->dialogs);
     zist_file_workspace_tick(editor->files);
-    resize_canvas(editor);
     bool pending = zist_runner_tick(editor->runner);
     bool loading = zist_chat_tick(editor->chat);
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
@@ -975,6 +980,7 @@ void zist_editor_close(Zist_Editor *editor)
         ca_instance_set_file_drop_handler(editor->instance, NULL, NULL);
         zist_chat_close(editor->chat);
         save_workflow(editor);
+        zist_dialogs_close(editor->dialogs);
         zist_navigation_close_picker(editor->navigation);
     }
 }
@@ -994,6 +1000,7 @@ void zist_editor_destroy(Zist_Editor *editor)
     ca_node_graph_destroy(&editor->graph);
     zist_workflow_destroy(&editor->workflow);
     zist_navigation_destroy(editor->navigation);
+    zist_dialogs_destroy(editor->dialogs);
     zist_flows_destroy(editor->flows);
     zist_file_workspace_destroy(editor->files);
     ca_css_destroy(editor->style);

@@ -75,6 +75,18 @@ bool zist_flows_rename(Zist_FlowStore *store, const char *name, const char *new_
 /** Copy a flow and its libraries under the next free "<name> copy" name. Returns the owned new name. */
 char *zist_flows_duplicate(Zist_FlowStore *store, const char *name, const char **error);
 
+/**
+ * Copy a flow and its libraries into directory as "<name>" (or "<name> 2" when taken), ready to share or import.
+ * Returns the owned path of the new folder.
+ */
+char *zist_flows_export(Zist_FlowStore *store, const char *name, const char *directory, const char **error);
+
+/**
+ * Add the flow stored in directory, a folder holding one "<Name>.zf" and optional instructions/ and skills/.
+ * The flow keeps its name unless taken, then becomes "<Name> 2". Returns the owned name; the flow is not activated.
+ */
+char *zist_flows_import(Zist_FlowStore *store, const char *directory, const char **error);
+
 /** Move a flow to ~/.zist/trash. Another flow becomes active if it was active. */
 bool zist_flows_remove(Zist_FlowStore *store, const char *name, const char **error);
 

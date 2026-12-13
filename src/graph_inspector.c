@@ -6,7 +6,7 @@
 #include <string.h>
 
 const char zist_graph_inspector_css[] =
-    ".zist-insp { position: absolute; top: 0px; left: 0px; width: 272px; height: 100%; overflow: hidden;"
+    ".zist-insp { width: 272px; height: 100%; flex-shrink: 0; overflow: hidden;"
         " background: var(--zist-surface); border-left-width: 1px; border-left-color: var(--zist-line); }"
     ".zist-insp-scroll { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow-y: auto;"
         " overflow-x: hidden; }"

@@ -87,6 +87,7 @@ add_executable(zist
     src/agent_panel.c
     src/attachment.c
     src/cli_process.c
+    src/dialog.c
     src/editor.c
     src/graph_inspector.c
     src/file_workspace.c

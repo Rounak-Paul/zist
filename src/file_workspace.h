@@ -1,10 +1,12 @@
 #pragma once
 
+#include "dialog.h"
+
 #include <causality.h>
 
 typedef struct Zist_FileWorkspace Zist_FileWorkspace;
 
-enum { ZIST_WORKSPACE_PAGE_LIMIT = 4 };
+enum { ZIST_WORKSPACE_PAGE_LIMIT = 4, ZIST_WORKSPACE_TITLE_LIMIT = 192 };
 
 /** A pinned page shown before the file tabs. The label is borrowed for the workspace's lifetime. */
 typedef struct {
@@ -20,7 +22,7 @@ typedef bool (*Zist_WorkspaceFileFn)(const char *root, const char *path, void *c
  * @param pages     Pinned pages, at most ZIST_WORKSPACE_PAGE_LIMIT; the first is shown initially.
  * @param add_file  Optional handler for the open file's "Add to graph" action.
  */
-Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window,
+Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *window, Zist_Dialogs *dialogs,
                                               const Zist_WorkspacePage *pages, size_t page_count, Ca_Div *tabs,
                                               Zist_WorkspaceFileFn add_file, void *add_context);
 
