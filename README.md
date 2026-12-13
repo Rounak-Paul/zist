@@ -37,4 +37,8 @@ Plain-text and source files have a line-number gutter, active-line highlighting,
 
 Create and edit Markdown in **Instructions** and **Skills**, then add saved documents to the graph. Zist stores those libraries under `.zist/instructions/` and `.zist/skills/` in the project.
 
+Install Git and make sure `git` is on your `PATH` to use Source Control. Open **Source Control** in the Inspector, or press **Ctrl+Shift+G** (**Shift+Cmd+G** on macOS), to see changes, branches, remotes, stashes, history, and submodules. Stage files and commit from the pane; file and item menus provide actions such as diff, discard, and switch branch. A project outside a repository offers **Initialize** and **Clone**. Git commands show progress and report failures without blocking the editor. Wait for a running command or refresh to finish before starting another Git action.
+
+The **Submodules** section shows each registered path, checked-out and recorded revisions, and whether its files have local changes. Use **Add submodule** to register another repository, **Initialize and update** to check out an uninitialized one, or **Update all** for a recursive checkout. Right-click a submodule to sync its URL, deinitialize it, or remove it. Click an initialized submodule to work in its repository; use **Back** to return to the parent, where you can stage and commit a changed gitlink. Zist confirms actions that discard work or remove saved state.
+
 Add Markdown, Agent, and Concat nodes from the toolbar. Drag pins to wire them together, drag the canvas to pan, and scroll to zoom. **Fit** frames the entire graph. **Preview flow** animates through the current links and shows progress. The graph is editable for the current app session.

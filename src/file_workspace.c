@@ -3,6 +3,7 @@
 #include "document_editor.h"
 #include "project.h"
 #include "theme.h"
+#include "unsaved_revision.h"
 
 #include <ca_icons.h>
 #include <ca_webview.h>
@@ -69,6 +70,7 @@ struct Zist_FileWorkspace {
     Zist_Dialogs *dialogs;
     uint32_t next_id, last_editor_id, pending_window, asking_id;
     uint64_t startup_deadline, close_deadline;
+    Zist_UnsavedRevisions unsaved_revisions;
     bool asking, force_close, editor_started, editor_failed, close_verified;
     Zist_Markdown markdown;
     Zist_DocumentEditor *document_editor;
@@ -361,6 +363,7 @@ static void record_change(FileTab *tab)
 {
     Zist_FileWorkspace *workspace = tab->workspace;
     bool clear_alert = tab->status != NULL;
+    zist_unsaved_revisions_changed(&workspace->unsaved_revisions, tab->canonical);
     tab->dirty = !unchanged(tab);
     tab->status = NULL;
     if (workspace->active == tab) {
@@ -402,6 +405,7 @@ static void save_tab(FileTab *tab)
             free(tab->original);
             tab->original = encoded;
             tab->dirty = false;
+            zist_unsaved_revisions_changed(&workspace->unsaved_revisions, tab->canonical);
             tab->note = NULL;
         } else free(encoded);
     }
@@ -432,6 +436,7 @@ static void remove_tab(FileTab *tab)
     size_t index = 0;
     while (index < workspace->open_tabs.count && tabs[index] != tab) ++index;
     if (index == workspace->open_tabs.count) return;
+    if (tab->dirty) zist_unsaved_revisions_changed(&workspace->unsaved_revisions, tab->canonical);
     if (workspace->active == tab) {
         FileTab *next = index + 1 < workspace->open_tabs.count ? tabs[index + 1] :
                         index > 0 ? tabs[index - 1] : NULL;
@@ -868,6 +873,45 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
     return workspace;
 }
 
+bool zist_file_workspace_unsaved(Zist_FileWorkspace *workspace, const char *directory, size_t *count, uint64_t *revision)
+{
+    if (!workspace || !directory || !count || !revision ||
+        !zist_unsaved_revisions_watch(&workspace->unsaved_revisions, directory, revision)) return false;
+    *count = 0;
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        const FileTab *tab = tabs[i];
+        if (tab->dirty && zist_unsaved_path_within(directory, tab->canonical ? tab->canonical : tab->root)) ++*count;
+    }
+    return true;
+}
+
+void zist_file_workspace_reload(Zist_FileWorkspace *workspace)
+{
+    if (!workspace) return;
+    FileTab **tabs = workspace->open_tabs.data;
+    for (size_t i = 0; i < workspace->open_tabs.count; ++i) {
+        FileTab *tab = tabs[i];
+        if (tab->dirty) continue;
+        Zist_Project project = {.root = tab->root};
+        char *canonical = zist_project_resolve_file(&project, tab->path);
+        free(tab->canonical);
+        tab->canonical = canonical;
+        if (!load_file(tab, &project)) continue;
+        /* The embedded editor restores a document's previous state when reopened, so forget it first. */
+        if (tab->editor_loaded) {
+            zist_document_editor_drop(workspace->document_editor, tab->id);
+            tab->editor_loaded = false;
+        }
+        if (workspace->active == tab) {
+            refresh_editor(workspace);
+            ca_div_invalidate(workspace->header);
+            ca_div_invalidate(workspace->body);
+        }
+    }
+    ca_div_invalidate(workspace->tabs);
+}
+
 int zist_file_workspace_page(const Zist_FileWorkspace *workspace)
 {
     return workspace->active ? -1 : (int)workspace->page;
@@ -953,6 +997,7 @@ bool zist_file_workspace_can_close(Zist_FileWorkspace *workspace)
 void zist_file_workspace_destroy(Zist_FileWorkspace *workspace)
 {
     if (!workspace) return;
+    zist_unsaved_revisions_clear(&workspace->unsaved_revisions);
     zist_document_editor_destroy(workspace->document_editor);
     zist_markdown_clear(&workspace->markdown);
     FileTab **tabs = workspace->open_tabs.data;

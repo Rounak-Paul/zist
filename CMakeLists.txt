@@ -98,6 +98,11 @@ add_executable(zist
     src/editor.c
     src/graph_inspector.c
     src/file_workspace.c
+    src/unsaved_revision.c
+    src/git.c
+    src/git_model.c
+    src/git_process.c
+    src/git_view.c
     src/markdown.c
     src/model_catalog.c
     src/document_editor.c
@@ -138,4 +143,27 @@ if(MSVC)
     set_target_properties(zist PROPERTIES
         PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     )
+endif()
+
+# Git model and controller tests. They run Git against temporary repositories on macOS and Linux;
+# on Windows only the parsers are tested.
+option(ZIST_BUILD_TESTS "Build Zist's tests" ON)
+if(ZIST_BUILD_TESTS)
+    enable_testing()
+    add_executable(zist_git_tests tests/test_git.c src/git.c src/git_model.c src/git_process.c)
+    set_target_properties(zist_git_tests PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    target_include_directories(zist_git_tests PRIVATE src)
+    target_link_libraries(zist_git_tests PRIVATE uv_a)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_compile_definitions(zist_git_tests PRIVATE _DEFAULT_SOURCE)
+    endif()
+    if(MSVC)
+        target_compile_options(zist_git_tests PRIVATE /utf-8)
+    endif()
+    add_test(NAME zist_git_tests COMMAND zist_git_tests)
+
+    add_executable(zist_unsaved_tests tests/test_unsaved_revision.c src/unsaved_revision.c)
+    set_target_properties(zist_unsaved_tests PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    target_include_directories(zist_unsaved_tests PRIVATE src)
+    add_test(NAME zist_unsaved_tests COMMAND zist_unsaved_tests)
 endif()

@@ -7,6 +7,7 @@
 #include "file_workspace.h"
 #include "flow.h"
 #include "dialog.h"
+#include "git_view.h"
 #include "graph_inspector.h"
 #include "markdown.h"
 #include "model_catalog.h"
@@ -61,8 +62,8 @@ static const char editor_css[] =
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
-enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS };
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 25 };
+enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT };
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 26 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
 typedef enum {
@@ -101,6 +102,7 @@ struct Zist_Editor {
     Zist_Dialogs *dialogs;
     Zist_Navigation *navigation;
     Zist_FileWorkspace *files;
+    Zist_GitView *git;
     Zist_Runner *runner;
     Zist_Chat *chat;
     char *root, *flow, *flow_directory;
@@ -248,6 +250,7 @@ static bool open_project(Zist_Editor *editor, const char *root)
     free(editor->root);
     editor->root = copy;
     zist_runner_set_project(editor->runner, root);
+    if (editor->git) zist_git_view_set_project(editor->git, root);
     if (editor->chat) zist_chat_clear(editor->chat);
     if (editor->flow) update_title(editor);
     return true;
@@ -611,6 +614,10 @@ static void editor_key(const Ca_Event *event, void *context)
     int key = event->key.key;
     int page = zist_file_workspace_page(editor->files);
     if (zist_navigation_key(editor->navigation, event)) return;
+    if (event->key.mods == (primary | CA_MOD_SHIFT) && key == CA_KEY_G) {
+        zist_navigation_command(editor->navigation, ZIST_NAV_SHOW_SOURCE_CONTROL);
+        return;
+    }
     if (event->key.mods == primary) {
         if (key == CA_KEY_B) {
             zist_navigation_toggle(editor->navigation);
@@ -691,6 +698,74 @@ static void project_changed(const char *root, void *context)
     open_project(context, root);
 }
 
+/** Draw the Source Control tab in the Inspector, or forget it before the pane is rebuilt. */
+static void source_control(bool mount, void *context)
+{
+    Zist_Editor *editor = context;
+    if (editor->git) zist_git_view_mount_pane(editor->git, mount);
+}
+
+/** Return the part of path below directory, treating either slash as a separator, or NULL outside it. */
+static const char *path_below(const char *directory, const char *path)
+{
+    size_t i = 0;
+    for (; directory[i]; ++i) {
+        if (!path[i]) return NULL;
+        char a = directory[i] == '\\' ? '/' : directory[i], b = path[i] == '\\' ? '/' : path[i];
+#ifdef _WIN32
+        if (a >= 'A' && a <= 'Z') a += 'a' - 'A';
+        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
+#endif
+        if (a != b) return NULL;
+    }
+    if (path[i] == '/' || path[i] == '\\') return path + i + 1;
+    return path[i] ? NULL : path + i;
+}
+
+/** Open a repository file, as a project file when it lies in the project so it can join the graph. */
+static void open_git_file(const char *root, const char *path, void *context)
+{
+    Zist_Editor *editor = context;
+    size_t size = strlen(root) + strlen(path) + 2;
+    char *full = malloc(size);
+    if (!full) return;
+    snprintf(full, size, "%s/%s", root, path);
+    const char *relative = editor->root ? path_below(editor->root, full) : NULL;
+    if (relative && *relative) zist_file_workspace_open(editor->files, editor->root, relative);
+    else zist_file_workspace_open(editor->files, root, path);
+    free(full);
+}
+
+/** Count unsaved open files that a Git command might change. */
+static bool unsaved_files(const char *directory, size_t *count, uint64_t *revision, void *context)
+{
+    Zist_Editor *editor = context;
+    return zist_file_workspace_unsaved(editor->files, directory, count, revision);
+}
+
+/** Show what Git changed on disk: reload clean file tabs and the project tree. */
+static void git_files_changed(const char *root, void *context)
+{
+    (void)root;
+    Zist_Editor *editor = context;
+    zist_file_workspace_reload(editor->files);
+    zist_navigation_command(editor->navigation, ZIST_NAV_REFRESH);
+}
+
+/** Bring the Git page into view. */
+static void show_git_page(void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_show_page(editor->files, PAGE_GIT);
+}
+
+/** Open a folder, such as a fresh clone, as the project. */
+static void open_git_folder(const char *path, void *context)
+{
+    Zist_Editor *editor = context;
+    zist_navigation_open_folder(editor->navigation, path);
+}
+
 /** Bring the active flow's graph into view. */
 static void show_graph(void *context)
 {
@@ -749,6 +824,11 @@ static void install_menus(Zist_Editor *editor)
     } entries[] = {
         {0, "Open folder…", COMMAND_NAVIGATION, ZIST_NAV_OPEN_FOLDER},
         {0, "Show files", COMMAND_NAVIGATION, ZIST_NAV_SHOW_FILES},
+#ifdef __APPLE__
+        {0, "Source control    ⇧⌘G", COMMAND_NAVIGATION, ZIST_NAV_SHOW_SOURCE_CONTROL},
+#else
+        {0, "Source control    Ctrl+Shift+G", COMMAND_NAVIGATION, ZIST_NAV_SHOW_SOURCE_CONTROL},
+#endif
         {0, NULL, 0, 0},
         {0, "Refresh", COMMAND_NAVIGATION, ZIST_NAV_REFRESH},
         {1, SHORTCUT("Switch flow…", "K"), COMMAND_NAVIGATION, ZIST_NAV_SHOW_FLOWS},
@@ -917,14 +997,16 @@ static bool build_shell(Zist_Editor *editor)
     editor->settings_page = zist_settings_page_mount(&editor->settings, &(Zist_SettingsCallbacks){
         .changed = settings_edited, .context = editor,
     });
-    if (editor->chat && editor->settings_page) {
+    Ca_Div *git_page = zist_git_view_mount_page(editor->git);
+    if (editor->chat && editor->settings_page && git_page) {
         const Zist_WorkspacePage pages[] = {
             [PAGE_CHAT] = {.label = CA_ICON_NF_COD_COMMENT_DISCUSSION "  Chat", .div = zist_chat_page(editor->chat)},
             [PAGE_GRAPH] = {.label = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph", .div = editor->graph_page},
             [PAGE_SETTINGS] = {.label = CA_ICON_NF_COD_SETTINGS_GEAR "  Settings",
                                .div = zist_settings_page_div(editor->settings_page), .transient = true},
+            [PAGE_GIT] = {.label = CA_ICON_NF_COD_SOURCE_CONTROL "  Git", .div = git_page, .transient = true},
         };
-        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 3, tabs,
+        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 4, tabs,
                                                   add_open_file, editor);
         if (editor->files) {
             zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
@@ -951,6 +1033,7 @@ static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
     const char *const sheets[] = {
         zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
         zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
+        zist_git_view_css,
     };
     char *preferences = zist_settings_css(settings);
     if (!preferences) return NULL;
@@ -997,13 +1080,18 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     }
     editor->dialogs = zist_dialogs_create(instance);
     editor->models = zist_model_catalog_create(models_changed, editor);
-    if (!editor->dialogs || !editor->models) {
+    editor->git = editor->dialogs ? zist_git_view_create(instance, editor->dialogs, &(Zist_GitViewCallbacks){
+        .open_file = open_git_file, .unsaved = unsaved_files, .files_changed = git_files_changed,
+        .show_output = show_git_page, .open_folder = open_git_folder, .context = editor,
+    }) : NULL;
+    if (!editor->dialogs || !editor->models || !editor->git) {
         zist_editor_destroy(editor);
         return NULL;
     }
     editor->navigation = zist_navigation_create(instance, editor->dialogs, directory, editor->flows, &(Zist_NavigationCallbacks){
         .add_document = add_document_node, .document_removed = forget_workspace_file, .open_file = open_workspace_file,
-        .project_changed = project_changed, .show_graph = show_graph, .show_settings = show_settings, .context = editor,
+        .project_changed = project_changed, .show_graph = show_graph, .show_settings = show_settings,
+        .source_control = source_control, .context = editor,
     });
     if (!editor->navigation || !open_project(editor, zist_navigation_root(editor->navigation))) {
         zist_editor_destroy(editor);
@@ -1053,6 +1141,9 @@ void zist_editor_tick(Zist_Editor *editor)
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
     if (editor->settings_due && uv_hrtime() >= editor->settings_due) apply_settings(editor);
     bool listing = zist_model_catalog_tick(editor->models);
+    bool git_visible = zist_navigation_source_control_visible(editor->navigation);
+    if (zist_git_view_tick(editor->git, git_visible)) ca_instance_request_frame_after(editor->instance, 0.05);
+    else if (git_visible) ca_instance_request_frame_after(editor->instance, 1.0);
     if (listing || zist_settings_page_pending(editor->settings_page)) ca_instance_request_frame_after(editor->instance, 0.1);
     if (zist_runner_busy(editor->runner)) {
         ca_div_invalidate(editor->canvas);
@@ -1089,6 +1180,8 @@ void zist_editor_destroy(Zist_Editor *editor)
     if (!editor) return;
     save_workflow(editor);
     zist_model_catalog_destroy(editor->models);
+    /* Git's processes and watches live on the libuv loop that destroying the runner shuts down. */
+    zist_git_view_destroy(editor->git);
     zist_runner_destroy(editor->runner);
     zist_chat_destroy(editor->chat);
     zist_graph_inspector_destroy(editor->inspector);

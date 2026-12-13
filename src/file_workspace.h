@@ -3,6 +3,7 @@
 #include "dialog.h"
 
 #include <causality.h>
+#include <stdint.h>
 
 typedef struct Zist_FileWorkspace Zist_FileWorkspace;
 
@@ -32,6 +33,16 @@ void zist_file_workspace_open(Zist_FileWorkspace *workspace, const char *root, c
 
 /** Close the tab of a file that was removed outside the workspace, discarding unsaved edits. */
 void zist_file_workspace_forget(Zist_FileWorkspace *workspace, const char *root, const char *path);
+
+/** Count unsaved open files and report persistent change revision for directory. False means the check failed. */
+bool zist_file_workspace_unsaved(Zist_FileWorkspace *workspace, const char *directory, size_t *count,
+                                 uint64_t *revision);
+
+/**
+ * Reload open files without unsaved edits from disk after an outside change, such as a Git checkout.
+ * Files with unsaved edits keep them; saving then refuses to overwrite the newer version on disk.
+ */
+void zist_file_workspace_reload(Zist_FileWorkspace *workspace);
 
 /** Return the active pinned page index, or -1 while a file tab is active. */
 int zist_file_workspace_page(const Zist_FileWorkspace *workspace);

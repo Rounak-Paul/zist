@@ -61,14 +61,21 @@ const char zist_navigation_css[] =
     ".zist-flow-spacer { flex-grow: 1; }"
     ".zist-flow-card { width: 100%; padding: 0px 10px 8px 10px; flex-shrink: 0; }";
 
-typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_COUNT } Tab;
+typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_SOURCE_CONTROL, TAB_COUNT } Tab;
 typedef enum { ASK_NONE, ASK_NEW_FLOW, ASK_RENAME_FLOW, ASK_TRASH_FLOW, ASK_TRASH_DOCUMENT } AskKind;
 
-static const char *const tab_titles[] = {"Project", "Flows", "Library"};
+static const char *const tab_titles[] = {"Project", "Flows", "Library", "Source Control"};
 static const char *const tab_tips[] = {
     "Project files", "Flows: switch, create, and manage", "Library: the active flow's instructions and skills",
+#ifdef __APPLE__
+    "Source control: changes, branches, and submodules (⇧⌘G)",
+#else
+    "Source control: changes, branches, and submodules (Ctrl+Shift+G)",
+#endif
 };
-static const char *const tab_icons[] = {CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAYERS, CA_ICON_NF_COD_LIBRARY};
+static const char *const tab_icons[] = {
+    CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAYERS, CA_ICON_NF_COD_LIBRARY, CA_ICON_NF_COD_SOURCE_CONTROL,
+};
 
 static const char *flow_menu[] = {"Use this flow", "Open graph", "Rename…", "Duplicate", "Export…", "Move to trash…"};
 enum { FLOW_MENU_USE, FLOW_MENU_GRAPH, FLOW_MENU_RENAME, FLOW_MENU_DUPLICATE, FLOW_MENU_EXPORT, FLOW_MENU_TRASH, FLOW_MENU_COUNT };
@@ -1057,9 +1064,15 @@ static void build_pane(Ca_Div *pane, void *context)
     navigation->flow_list = NULL;
     navigation->flow_card = NULL;
     navigation->create.input = NULL;
+    if (navigation->callbacks.source_control) navigation->callbacks.source_control(false, navigation->callbacks.context);
     apply_pending(navigation);
-    draw_header(navigation);
     ca_reconcile_key(tab_titles[navigation->tab]);
+    if (navigation->tab == TAB_SOURCE_CONTROL) {
+        if (navigation->status) ca_text(&(Ca_TextDesc){.text = navigation->status, .wrap = true, .style = "zist-nav-status"});
+        if (navigation->callbacks.source_control) navigation->callbacks.source_control(true, navigation->callbacks.context);
+        return;
+    }
+    draw_header(navigation);
     if (navigation->tab == TAB_FLOWS) {
         draw_flows(navigation);
     } else if (navigation->tab == TAB_LIBRARY) {
@@ -1163,6 +1176,9 @@ void zist_navigation_command(Zist_Navigation *navigation, Zist_NavigationCommand
     case ZIST_NAV_SHOW_LIBRARY:
         open_tab(navigation, TAB_LIBRARY);
         break;
+    case ZIST_NAV_SHOW_SOURCE_CONTROL:
+        open_tab(navigation, TAB_SOURCE_CONTROL);
+        break;
     case ZIST_NAV_NEW_FLOW:
         new_flow_clicked(NULL, navigation);
         break;
@@ -1213,6 +1229,17 @@ bool zist_navigation_key(Zist_Navigation *navigation, const Ca_Event *event)
         return true;
     }
     return false;
+}
+
+bool zist_navigation_source_control_visible(const Zist_Navigation *navigation)
+{
+    return navigation && !navigation->collapsed && navigation->tab == TAB_SOURCE_CONTROL;
+}
+
+void zist_navigation_open_folder(Zist_Navigation *navigation, const char *path)
+{
+    if (!navigation || !path || !replace_text(&navigation->pending_root, path)) return;
+    invalidate(navigation);
 }
 
 const char *zist_navigation_root(const Zist_Navigation *navigation)

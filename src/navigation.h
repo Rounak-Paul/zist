@@ -21,6 +21,11 @@ typedef struct {
     void (*show_graph)(void *context);
     /** Open the settings page. */
     void (*show_settings)(void *context);
+    /**
+     * Draw the Source Control tab in the current UI parent when mount is true. Called with false before every
+     * rebuild of the pane, so the owner can forget the widgets it drew last time.
+     */
+    void (*source_control)(bool mount, void *context);
     void *context;
 } Zist_NavigationCallbacks;
 
@@ -49,6 +54,7 @@ typedef enum {
     ZIST_NAV_SHOW_FILES,
     ZIST_NAV_SHOW_FLOWS,
     ZIST_NAV_SHOW_LIBRARY,
+    ZIST_NAV_SHOW_SOURCE_CONTROL,
     ZIST_NAV_NEW_FLOW,
     ZIST_NAV_RENAME_FLOW,
     ZIST_NAV_DUPLICATE_FLOW,
@@ -63,6 +69,12 @@ typedef enum {
 
 /** Run an Inspector action, expanding the pane and focusing the relevant field. */
 void zist_navigation_command(Zist_Navigation *navigation, Zist_NavigationCommand command);
+
+/** Report whether the Source Control tab is on screen. */
+bool zist_navigation_source_control_visible(const Zist_Navigation *navigation);
+
+/** Open a folder as the project on the pane's next layout, as if it were chosen in the folder picker. */
+void zist_navigation_open_folder(Zist_Navigation *navigation, const char *path);
 
 /** Handle Enter and Escape while the Library's name field is focused. Returns whether the key was used. */
 bool zist_navigation_key(Zist_Navigation *navigation, const Ca_Event *event);
