@@ -1,4 +1,3 @@
-#include "flow_preset.h"
 #include "memory.h"
 #include "workflow.h"
 
@@ -15,27 +14,6 @@ static int failures;
         ++failures; \
     } \
 } while (0)
-
-/** Count the links leaving a node's output. */
-static size_t links_from(const Zist_Workflow *workflow, const char *key, int output)
-{
-    size_t count = 0;
-    const Zist_WorkflowLink *links = workflow->links.data;
-    for (size_t i = 0; i < workflow->links.count; ++i) {
-        if (!strcmp(links[i].from, key) && links[i].output == output) ++count;
-    }
-    return count;
-}
-
-/** Find the first node of a kind. */
-static Zist_WorkflowNode *first_of(Zist_Workflow *workflow, Zist_NodeKind kind)
-{
-    Zist_WorkflowNode *nodes = workflow->nodes.data;
-    for (size_t i = 0; i < workflow->nodes.count; ++i) {
-        if (nodes[i].type->kind == kind) return &nodes[i];
-    }
-    return NULL;
-}
 
 /** Loops may only close a cycle through Feedback, and every new setting survives a save and load. */
 static void test_workflow(void)
@@ -103,26 +81,6 @@ static void test_workflow(void)
     CHECK(!zist_workflow_parse(&loaded, "not json") && loaded.nodes.count == kept);
     zist_workflow_destroy(&workflow);
     zist_workflow_destroy(&loaded);
-}
-
-/** The Implementation preset sends a failed verdict back through its revision loop. */
-static void test_preset(void)
-{
-    Zist_Workflow workflow;
-    zist_workflow_init(&workflow);
-    CHECK(zist_implementation_workflow(&workflow));
-    Zist_WorkflowNode *loop = first_of(&workflow, ZIST_NODE_LOOP);
-    Zist_WorkflowNode *gate = first_of(&workflow, ZIST_NODE_DECISION);
-    CHECK(loop && gate);
-    if (loop && gate) {
-        const Zist_WorkflowLink *feedback = zist_workflow_input(&workflow, loop->key, ZIST_LOOP_FEEDBACK);
-        CHECK(feedback && !strcmp(feedback->from, gate->key) && feedback->output == ZIST_DECISION_FAIL);
-        CHECK(zist_workflow_input(&workflow, loop->key, ZIST_LOOP_START));
-        CHECK(zist_workflow_input(&workflow, gate->key, ZIST_DECISION_VALUE));
-        CHECK(links_from(&workflow, gate->key, ZIST_DECISION_PASS) == 1);
-        CHECK(gate->decision.mode == ZIST_DECISION_STARTS_WITH && gate->decision.pattern[0]);
-    }
-    zist_workflow_destroy(&workflow);
 }
 
 /** Collect scanned facts into a fixed list. */
@@ -213,7 +171,6 @@ int main(void)
     uv_fs_req_cleanup(&request);
 
     test_workflow();
-    test_preset();
     test_memory(home);
 
     char command[1100];

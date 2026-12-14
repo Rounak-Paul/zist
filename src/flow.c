@@ -1,6 +1,5 @@
 #include "flow.h"
 #include "agent_discovery.h"
-#include "flow_preset.h"
 
 #include <miniz.h>
 #include <uv.h>
@@ -247,17 +246,6 @@ static char *default_document(void)
     return json;
 }
 
-static const char implementation_name[] = "Implementation";
-
-static char *implementation_document(void)
-{
-    Zist_Workflow workflow;
-    zist_workflow_init(&workflow);
-    char *json = zist_implementation_workflow(&workflow) ? zist_workflow_serialize(&workflow) : NULL;
-    zist_workflow_destroy(&workflow);
-    return json;
-}
-
 /** Remove a folder tree this store created, such as an incomplete copy. Links are unlinked, never followed. */
 static void remove_tree(const char *path, unsigned depth)
 {
@@ -348,8 +336,6 @@ static bool ensure_active(Zist_FlowStore *store)
     if (!store->entries.count) {
         const char *error;
         char *created = zist_flows_add(store, default_name, &error);
-        free(created);
-        created = zist_flows_add(store, implementation_name, &error);
         free(created);
         if (!store->entries.count) return false;
     }
@@ -451,17 +437,6 @@ bool zist_flows_activate(Zist_FlowStore *store, const char *name, const char **e
     return activated;
 }
 
-/** Write the Implementation flow's instruction and skill documents. */
-static bool write_implementation_instructions(Zist_FlowStore *store, const char *name)
-{
-    for (size_t i = 0; i < zist_implementation_file_count; ++i) {
-        char path[ZIST_FLOW_NAME_LIMIT + 64];
-        snprintf(path, sizeof(path), "%s/%s", name, zist_implementation_files[i].path);
-        if (!zist_project_write_data(&store->flows, path, zist_implementation_files[i].content)) return false;
-    }
-    return true;
-}
-
 char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error)
 {
     *error = "Use a name of up to 64 characters without / \\ : * ? \" < > |";
@@ -469,8 +444,7 @@ char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error
     *error = "Could not create the flow";
     char *folder = join(store->flows.root, name);
     char *path = document_path(name);
-    bool preset = name && !strcmp(name, implementation_name);
-    char *json = preset ? implementation_document() : default_document();
+    char *json = default_document();
     char *created = NULL;
     uv_fs_t request;
     int result = folder && path && json ? uv_fs_mkdir(NULL, &request, folder, 0755, NULL) : UV_ENOMEM;
@@ -483,8 +457,7 @@ char *zist_flows_add(Zist_FlowStore *store, const char *name, const char **error
         snprintf(skills, sizeof(skills), "%s/skills", name);
         if (zist_project_ensure_directory(&store->flows, instructions) &&
             zist_project_ensure_directory(&store->flows, skills) &&
-            zist_project_write_data(&store->flows, path, json) &&
-            (!preset || write_implementation_instructions(store, name))) {
+            zist_project_write_data(&store->flows, path, json)) {
             created = copy_text(name);
             *error = NULL;
         } else {

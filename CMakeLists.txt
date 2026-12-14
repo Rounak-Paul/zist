@@ -119,7 +119,6 @@ add_executable(zist
     src/chat.c
     src/image_cache.c
     src/flow.c
-    src/flow_preset.c
     src/workflow.c
 )
 set_target_properties(zist PROPERTIES
@@ -173,7 +172,7 @@ if(ZIST_BUILD_TESTS)
     add_test(NAME zist_unsaved_tests COMMAND zist_unsaved_tests)
 
     # Workflow, memory, and runner tests share the orchestration core; no agent CLI is started.
-    set(ZIST_CORE_SOURCES src/workflow.c src/flow_preset.c src/memory.c src/project.c src/agent.c src/agent_claude.c
+    set(ZIST_CORE_SOURCES src/workflow.c src/memory.c src/project.c src/agent.c src/agent_claude.c
         src/agent_codex.c src/agent_discovery.c src/cli_process.c src/attachment.c src/runner.c src/runner_prompt.c
         src/runner_store.c src/sessions.c)
     foreach(test_name workflow_memory runner_context)

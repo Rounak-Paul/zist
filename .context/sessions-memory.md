@@ -24,5 +24,5 @@
   - Chat (`chat.c`): run bar above the composer, with Resume or Retry, "Continue X on <other provider>" via the `switch_provider` callback, and Discard. It also shows PASS N badges, Paused items, decision cards, loop and memory lines, and a history button.
   - Sessions page (`session_page.c`, transient tab, ⌘3, View ▸ Sessions and memory): open, rename, and delete sessions; add, edit, forget, and clear facts.
   - Inspector: Decision mode, pattern, and case; Loop passes; agent switches for Earlier messages, Project memory, and Continue on the other provider.
-- Tests: `tests/test_workflow_memory.c` covers cycles, round-trips, the preset loop, and memory persistence and scanning. `tests/test_runner_context.c` covers history forwarding, memory injection, save/load round-trips, and decision and usage rules. Neither starts a CLI.
+- Tests: `tests/test_workflow_memory.c` covers cycles, round-trips, and memory persistence and scanning. `tests/test_runner_context.c` covers history forwarding, memory injection, save/load round-trips, and decision and usage rules. Neither starts a CLI.
 - Not live-verified: real CLI usage-limit messages, and the fallback switch against live Claude/Codex accounts.
