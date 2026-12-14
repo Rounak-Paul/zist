@@ -810,15 +810,16 @@ int main(void)
     test_submodules();
     test_location_and_text();
 #ifndef _WIN32
-    char pattern[] = "/tmp/zist-git-XXXXXX";
-    char *directory = mkdtemp(pattern);
-    if (!directory) {
+    uv_fs_t request;
+    if (uv_fs_mkdtemp(NULL, &request, "/tmp/zist-git-XXXXXX", NULL) < 0) {
+        uv_fs_req_cleanup(&request);
         fputs("could not create a temporary folder\n", stderr);
         return 1;
     }
-    char *real = realpath(directory, NULL);
-    snprintf(base, sizeof(base), "%s", real ? real : directory);
+    char *real = realpath(request.path, NULL);
+    snprintf(base, sizeof(base), "%s", real ? real : request.path);
     free(real);
+    uv_fs_req_cleanup(&request);
     /* An isolated Git configuration keeps the user's settings out of the results. */
     char config[600];
     snprintf(config, sizeof(config), "%s/gitconfig", base);
