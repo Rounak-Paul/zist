@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <uv.h>
 #include <yyjson.h>
 
 const Zist_SettingRange zist_chat_width_range = {520, 1200, 20}, zist_chat_font_range = {12, 20, 1},
@@ -44,22 +43,6 @@ void zist_settings_clamp(Zist_Settings *settings)
     if ((unsigned)settings->thinking >= ZIST_THINKING_COUNT) settings->thinking = ZIST_THINKING_COLLAPSED;
 }
 
-/** Open ~/ as a project so its data files can be read and written. */
-static bool open_home(Zist_Project *home)
-{
-    char buffer[1024];
-    size_t size = sizeof(buffer);
-    if (uv_os_homedir(buffer, &size) < 0) return false;
-    memset(home, 0, sizeof(*home));
-    uv_fs_t request;
-    if (uv_fs_realpath(NULL, &request, buffer, NULL) < 0) return false;
-    size_t length = strlen(request.ptr) + 1;
-    home->root = malloc(length);
-    if (home->root) memcpy(home->root, request.ptr, length);
-    uv_fs_req_cleanup(&request);
-    return home->root != NULL;
-}
-
 /** Read an integer member, keeping the current value when it is missing or not a number. */
 static void read_int(yyjson_val *root, const char *key, int *value)
 {
@@ -78,7 +61,7 @@ void zist_settings_load(Zist_Settings *settings)
 {
     zist_settings_defaults(settings);
     Zist_Project home;
-    if (!open_home(&home)) return;
+    if (!zist_project_open_home(&home, NULL)) return;
     char *json = zist_project_read_data(&home, settings_file);
     yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
     yyjson_val *root = yyjson_doc_get_root(doc);
@@ -107,7 +90,7 @@ void zist_settings_load(Zist_Settings *settings)
 bool zist_settings_save(const Zist_Settings *settings)
 {
     Zist_Project home;
-    if (!open_home(&home)) return false;
+    if (!zist_project_open_home(&home, NULL)) return false;
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
     char *json = NULL;

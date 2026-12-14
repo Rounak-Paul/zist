@@ -67,6 +67,19 @@ const char zist_graph_inspector_css[] =
 
 enum { INSPECTOR_TITLE_LIMIT = 63 };
 
+static const char *const loop_limit_labels[ZIST_LOOP_LIMIT] = {
+    "1 pass", "2 passes", "3 passes", "4 passes", "5 passes", "6 passes", "7 passes", "8 passes", "9 passes", "10 passes",
+    "11 passes", "12 passes", "13 passes", "14 passes", "15 passes", "16 passes", "17 passes", "18 passes", "19 passes",
+    "20 passes",
+};
+static const char *const decision_notes[ZIST_DECISION_MODE_COUNT] = {
+    "Pass when the value contains the pattern anywhere.",
+    "Pass when any line of the value starts with the pattern, ignoring Markdown emphasis, so narration before a "
+    "verdict line does not matter.",
+    "Pass when the whole value, without surrounding blanks, equals the pattern.",
+    "The run waits in the chat until you choose Pass or Fail. A note you add travels with the value.",
+};
+
 static const Zist_AgentAccess access_choices[] = {ZIST_ACCESS_READ, ZIST_ACCESS_ASK, ZIST_ACCESS_EDIT};
 static const char *const access_labels[] = {"Read", "Ask", "Edit"};
 static const char *const access_notes[] = {
@@ -134,6 +147,8 @@ static const char *kind_icon(const Zist_WorkflowNode *node)
     case ZIST_NODE_CONCAT: return CA_ICON_NF_COD_COMBINE;
     case ZIST_NODE_AGENT: return node->agent.provider == ZIST_PROVIDER_CODEX ? CA_ICON_NF_COD_TERMINAL :
                                                                              CA_ICON_NF_COD_SPARKLE;
+    case ZIST_NODE_DECISION: return CA_ICON_NF_COD_GIT_COMPARE;
+    case ZIST_NODE_LOOP: return CA_ICON_NF_COD_SYNC;
     default: return CA_ICON_NF_COD_CIRCLE_FILLED;
     }
 }
@@ -270,6 +285,85 @@ static void auto_approve_changed(Ca_Toggle *toggle, void *context)
     emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
 }
 
+/** Return the selected node when it is of kind, or NULL. */
+static Zist_WorkflowNode *single_of(Zist_GraphInspector *inspector, Zist_NodeKind kind)
+{
+    Zist_WorkflowNode *node = single_node(inspector);
+    return node && node->type->kind == kind ? node : NULL;
+}
+
+/** Turn sharing earlier messages with the selected agent on or off. */
+static void history_changed(Ca_Toggle *toggle, void *context)
+{
+    Zist_WorkflowNode *node = single_of(context, ZIST_NODE_AGENT);
+    if (!node || node->agent.share_history == ca_toggle_get(toggle)) return;
+    node->agent.share_history = ca_toggle_get(toggle);
+    emit(context, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Turn the project's memory on or off for the selected agent. */
+static void memory_changed(Ca_Toggle *toggle, void *context)
+{
+    Zist_WorkflowNode *node = single_of(context, ZIST_NODE_AGENT);
+    if (!node || node->agent.use_memory == ca_toggle_get(toggle)) return;
+    node->agent.use_memory = ca_toggle_get(toggle);
+    emit(context, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Turn the automatic provider switch on a usage limit on or off. */
+static void fallback_changed(Ca_Toggle *toggle, void *context)
+{
+    Zist_GraphInspector *inspector = context;
+    Zist_WorkflowNode *node = single_of(inspector, ZIST_NODE_AGENT);
+    if (!node || node->agent.fallback == ca_toggle_get(toggle)) return;
+    node->agent.fallback = ca_toggle_get(toggle);
+    ca_div_invalidate(inspector->form);
+    emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Choose how the selected Decision decides. */
+static void decision_mode_selected(Ca_Select *select, void *context)
+{
+    Zist_GraphInspector *inspector = context;
+    Zist_WorkflowNode *node = single_of(inspector, ZIST_NODE_DECISION);
+    int mode = ca_select_get(select);
+    if (!node || mode < 0 || mode >= ZIST_DECISION_MODE_COUNT || node->decision.mode == (Zist_DecisionMode)mode) return;
+    node->decision.mode = (Zist_DecisionMode)mode;
+    ca_div_invalidate(inspector->form);
+    ca_div_invalidate(inspector->details);
+    emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Store the selected Decision's pattern as it is typed. */
+static void pattern_changed(Ca_TextInput *input, void *context)
+{
+    Zist_GraphInspector *inspector = context;
+    Zist_WorkflowNode *node = single_of(inspector, ZIST_NODE_DECISION);
+    if (!node) return;
+    snprintf(node->decision.pattern, sizeof(node->decision.pattern), "%s", ca_input_text(input));
+    ca_div_invalidate(inspector->details);
+    emit(inspector, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Match the selected Decision's pattern with or without regard to case. */
+static void case_changed(Ca_Toggle *toggle, void *context)
+{
+    Zist_WorkflowNode *node = single_of(context, ZIST_NODE_DECISION);
+    if (!node || node->decision.case_sensitive == ca_toggle_get(toggle)) return;
+    node->decision.case_sensitive = ca_toggle_get(toggle);
+    emit(context, ZIST_INSPECTOR_EDITED, node->key);
+}
+
+/** Choose how many passes the selected Loop allows. */
+static void loop_limit_selected(Ca_Select *select, void *context)
+{
+    Zist_WorkflowNode *node = single_of(context, ZIST_NODE_LOOP);
+    int index = ca_select_get(select);
+    if (!node || index < 0 || index >= ZIST_LOOP_LIMIT || node->loop.max_iterations == index + 1) return;
+    node->loop.max_iterations = index + 1;
+    emit(context, ZIST_INSPECTOR_EDITED, node->key);
+}
+
 /** Ask the owner to open the selected document node's file. */
 static void open_clicked(Ca_Button *button, void *context)
 {
@@ -361,6 +455,16 @@ static void draw_model_picker(Zist_GraphInspector *inspector, const Zist_Workflo
     }
 }
 
+/** Draw a labelled switch row. */
+static void draw_switch(const char *label, bool on, Ca_ToggleFn changed, Zist_GraphInspector *inspector)
+{
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-switch-row"});
+    ca_text(&(Ca_TextDesc){.text = label, .style = "zist-insp-switch-label"});
+    ca_reconcile_key(label);
+    ca_toggle(&(Ca_ToggleDesc){.on = on, .style = "zist-switch", .on_change = changed, .change_data = inspector});
+    ca_div_end();
+}
+
 /** Draw the agent's provider, model, and access controls. */
 static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
 {
@@ -409,6 +513,57 @@ static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_Workflo
                 node->agent.auto_approve ? "Edits and commands run without asking. Review the agent's access first." :
                 "Each edit or command waits for Allow or Deny in the chat."});
     ca_div_end();
+
+    begin_field("Context");
+    draw_switch("Earlier messages", node->agent.share_history, history_changed, inspector);
+    draw_switch("Project memory", node->agent.use_memory, memory_changed, inspector);
+    ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
+        .text = "Earlier messages tells the agent what the user and the other agents said before, which it would "
+                "otherwise not see. Project memory gives it the facts saved for this project and lets it add more."});
+    ca_div_end();
+
+    begin_field("Usage limit");
+    draw_switch("Continue on the other provider", node->agent.fallback, fallback_changed, inspector);
+    ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
+        .text = node->agent.fallback ? "When this provider's usage runs out, the step continues on the other one, "
+                                       "which is told the conversation so far." :
+                                       "When this provider's usage runs out, the run pauses so you can switch or wait."});
+    ca_div_end();
+}
+
+/** Draw the selected Decision's rule. */
+static void draw_decision_fields(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
+{
+    const char *modes[ZIST_DECISION_MODE_COUNT];
+    for (int i = 0; i < ZIST_DECISION_MODE_COUNT; ++i) modes[i] = zist_decision_mode_name((Zist_DecisionMode)i);
+    begin_field("Pass when");
+    ca_reconcile_key("decision-mode");
+    ca_select(&(Ca_SelectDesc){.options = modes, .option_count = ZIST_DECISION_MODE_COUNT,
+        .selected = (int)node->decision.mode, .style = "zist-insp-select",
+        .on_change = decision_mode_selected, .change_data = inspector});
+    ca_text(&(Ca_TextDesc){.text = decision_notes[node->decision.mode], .wrap = true, .style = "zist-insp-note"});
+    ca_div_end();
+    if (node->decision.mode == ZIST_DECISION_ASK) return;
+    begin_field("Pattern");
+    ca_reconcile_key("decision-pattern");
+    ca_input(&(Ca_InputDesc){.text = node->decision.pattern, .placeholder = "VERDICT: APPROVED", .height = 26,
+        .max_length = ZIST_PATTERN_SIZE - 1, .style = "zist-input", .on_change = pattern_changed, .change_data = inspector});
+    draw_switch("Match case", node->decision.case_sensitive, case_changed, inspector);
+    ca_div_end();
+}
+
+/** Draw the selected Loop's pass limit. */
+static void draw_loop_fields(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
+{
+    begin_field("At most");
+    ca_reconcile_key("loop-limit");
+    ca_select(&(Ca_SelectDesc){.options = loop_limit_labels, .option_count = ZIST_LOOP_LIMIT,
+        .selected = node->loop.max_iterations - 1, .style = "zist-insp-select",
+        .on_change = loop_limit_selected, .change_data = inspector});
+    ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
+        .text = "Start feeds the first pass. A value arriving at Feedback, usually a Decision's Fail, starts the next "
+                "pass and every node after the loop runs again. Agents keep their sessions between passes."});
+    ca_div_end();
 }
 
 /** Draw the header and editable properties of one node. */
@@ -442,6 +597,12 @@ static void draw_node_form(Zist_GraphInspector *inspector, Zist_WorkflowNode *no
     case ZIST_NODE_CONCAT:
         ca_text(&(Ca_TextDesc){.text = "Joins Text A and Text B with a blank line between them. "
                                "An empty input is left out.", .wrap = true, .style = "zist-insp-note"});
+        break;
+    case ZIST_NODE_DECISION:
+        draw_decision_fields(inspector, node);
+        break;
+    case ZIST_NODE_LOOP:
+        draw_loop_fields(inspector, node);
         break;
     default:
         begin_field(node->scope == ZIST_SOURCE_PROJECT ? "Project file" : "Flow file");
@@ -495,9 +656,12 @@ static void draw_run_state(const Zist_GraphInspector *inspector, const Zist_Work
 {
     static const struct { const char *label, *style; } states[] = {
         [ZIST_STEP_RUNNING] = {"Running", "zist-insp-state running"},
+        [ZIST_STEP_WAITING] = {"Waiting for you", "zist-insp-state running"},
+        [ZIST_STEP_BLOCKED] = {"Paused", "zist-insp-state failed"},
         [ZIST_STEP_DONE] = {"Done", "zist-insp-state done"},
         [ZIST_STEP_FAILED] = {"Failed", "zist-insp-state failed"},
         [ZIST_STEP_SKIPPED] = {"Skipped", "zist-insp-state"},
+        [ZIST_STEP_BYPASSED] = {"Branch not taken", "zist-insp-state"},
     };
     Zist_StepState state = zist_runner_step_state(inspector->runner, node->key);
     if ((size_t)state >= sizeof(states) / sizeof(states[0]) || !states[state].label) return;
@@ -520,35 +684,41 @@ static void draw_connections(Zist_GraphInspector *inspector, const Zist_Workflow
             const Zist_WorkflowLink *link = zist_workflow_input(workflow, node->key, (int)i);
             const Zist_WorkflowNode *source = link ? zist_workflow_find(workflow, link->from) : NULL;
             if (source) {
-                draw_node_link(inspector, source, NULL);
+                draw_node_link(inspector, source, source->type->output_count > 1 &&
+                               link->output >= 0 && (size_t)link->output < source->type->output_count ?
+                               source->type->outputs[link->output] : NULL);
             } else {
                 bool required = node->type->kind == ZIST_NODE_AGENT && i == ZIST_AGENT_PROMPT;
-                ca_text(&(Ca_TextDesc){.text = required ? "Not connected · skipped" : "Not connected",
+                bool single = node->type->kind == ZIST_NODE_LOOP && i == ZIST_LOOP_FEEDBACK;
+                ca_text(&(Ca_TextDesc){.text = required ? "Not connected · skipped" : single ? "Not connected · one pass" :
+                                       "Not connected",
                                        .style = required ? "zist-insp-open warn" : "zist-insp-open"});
             }
             ca_div_end();
         }
         ca_div_end();
     }
-    if (!node->type->output) return;
-    begin_section("OUTPUT");
+    if (!node->type->output_count) return;
+    begin_section(node->type->output_count > 1 ? "OUTPUTS" : "OUTPUT");
     const Zist_WorkflowLink *links = workflow->links.data;
-    bool connected = false;
-    for (size_t i = 0; i < workflow->links.count; ++i) {
-        if (strcmp(links[i].from, node->key)) continue;
-        const Zist_WorkflowNode *destination = zist_workflow_find(workflow, links[i].to);
-        if (!destination || links[i].input < 0 || (size_t)links[i].input >= destination->type->input_count) continue;
-        connected = true;
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-row"});
-        ca_text(&(Ca_TextDesc){.text = node->type->output, .style = "zist-insp-pin"});
-        draw_node_link(inspector, destination, destination->type->inputs[links[i].input]);
-        ca_div_end();
-    }
-    if (!connected) {
-        ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-row"});
-        ca_text(&(Ca_TextDesc){.text = node->type->output, .style = "zist-insp-pin"});
-        ca_text(&(Ca_TextDesc){.text = "Not connected", .style = "zist-insp-open"});
-        ca_div_end();
+    for (size_t port = 0; port < node->type->output_count; ++port) {
+        bool connected = false;
+        for (size_t i = 0; i < workflow->links.count; ++i) {
+            if (strcmp(links[i].from, node->key) || links[i].output != (int)port) continue;
+            const Zist_WorkflowNode *destination = zist_workflow_find(workflow, links[i].to);
+            if (!destination || links[i].input < 0 || (size_t)links[i].input >= destination->type->input_count) continue;
+            connected = true;
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-row"});
+            ca_text(&(Ca_TextDesc){.text = node->type->outputs[port], .style = "zist-insp-pin"});
+            draw_node_link(inspector, destination, destination->type->inputs[links[i].input]);
+            ca_div_end();
+        }
+        if (!connected) {
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-row"});
+            ca_text(&(Ca_TextDesc){.text = node->type->outputs[port], .style = "zist-insp-pin"});
+            ca_text(&(Ca_TextDesc){.text = "Not connected", .style = "zist-insp-open"});
+            ca_div_end();
+        }
     }
     ca_div_end();
 }
@@ -584,6 +754,12 @@ static void draw_checks(const Zist_Workflow *workflow)
             ++agents;
             if (zist_workflow_input(workflow, node->key, ZIST_AGENT_PROMPT)) continue;
             snprintf(text, sizeof(text), "%s has no Prompt, so it is skipped.", zist_workflow_title(node));
+        } else if (node->type->kind == ZIST_NODE_LOOP && has_output(workflow, node->key) &&
+                   !zist_workflow_input(workflow, node->key, ZIST_LOOP_FEEDBACK)) {
+            snprintf(text, sizeof(text), "%s has no Feedback, so it runs once.", zist_workflow_title(node));
+        } else if (node->type->kind == ZIST_NODE_DECISION && node->decision.mode != ZIST_DECISION_ASK &&
+                   !node->decision.pattern[strspn(node->decision.pattern, " \t")]) {
+            snprintf(text, sizeof(text), "%s has no pattern, so it always takes Fail.", zist_workflow_title(node));
         } else if (node->type->kind != ZIST_NODE_CHAT && !has_output(workflow, node->key)) {
             snprintf(text, sizeof(text), "%s is not connected to anything.", zist_workflow_title(node));
         } else {

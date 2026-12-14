@@ -79,7 +79,8 @@ typedef struct {
     const char *text;
     const char *detail;
     bool success;
-    bool error;  /* A finished tool call that failed (ACTIVITY with success set). */
+    bool error;    /* A finished tool call that failed (ACTIVITY with success set). */
+    bool limited;  /* FINISHED: the turn failed because the account's usage limit was reached. */
     Zist_AgentUsage usage;
     Zist_AgentQuota quota;
     Zist_AgentAllowance allowance;

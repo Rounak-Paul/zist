@@ -7,7 +7,7 @@
 
 typedef struct Zist_FileWorkspace Zist_FileWorkspace;
 
-enum { ZIST_WORKSPACE_PAGE_LIMIT = 4, ZIST_WORKSPACE_TITLE_LIMIT = 192 };
+enum { ZIST_WORKSPACE_PAGE_LIMIT = 8, ZIST_WORKSPACE_TITLE_LIMIT = 192 };
 
 /** A pinned page shown before the file tabs. The label is borrowed for the workspace's lifetime. */
 typedef struct {

@@ -422,7 +422,12 @@ static void receive_event(Zist_Agent *agent, yyjson_val *message, const char *me
         const char *id = zist_json_str(turn, "id");
         if (id && state->turn && strcmp(id, state->turn)) return;
         const char *status = zist_json_str(turn, "status");
-        const char *error = zist_json_str(yyjson_obj_get(turn, "error"), "message");
+        yyjson_val *failure = yyjson_obj_get(turn, "error");
+        const char *error = zist_json_str(failure, "message");
+        yyjson_val *info = yyjson_obj_get(failure, "codexErrorInfo");
+        const char *kind = yyjson_get_str(info);
+        agent->limited = (kind && !strcmp(kind, "usageLimitExceeded")) ||
+                         yyjson_obj_get(info, "usageLimitExceeded") != NULL;
         zist_agent_finish(agent, status && !strcmp(status, "completed"), error ? error : status);
     } else if (!strcmp(method, "item/started") || !strcmp(method, "item/completed")) {
         yyjson_val *item = yyjson_obj_get(params, "item");

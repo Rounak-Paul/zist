@@ -15,6 +15,8 @@
 #include "project.h"
 #include "runner.h"
 #include "settings.h"
+#include "session_page.h"
+#include "sessions.h"
 #include "settings_page.h"
 #include "agent_panel.h"
 #include "theme.h"
@@ -62,12 +64,14 @@ static const char editor_css[] =
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
-enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT };
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 26 };
+enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT, PAGE_SESSIONS, PAGE_COUNT };
+_Static_assert(PAGE_COUNT <= ZIST_WORKSPACE_PAGE_LIMIT, "The workspace must hold every pinned page");
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 28 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
 typedef enum {
-    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_SETTINGS, COMMAND_NAVIGATION
+    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_SETTINGS, COMMAND_SESSIONS,
+    COMMAND_NEW_CONVERSATION, COMMAND_NAVIGATION
 } EditorCommand;
 
 #ifdef __APPLE__
@@ -79,15 +83,23 @@ enum { REFIT_FRAMES = 3 };
 static const uint64_t save_delay_ns = 400000000ULL;
 static const uint64_t settings_delay_ns = 60000000ULL;
 
-static const Zist_NodeKind toolbar_kinds[] = {ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT};
+static const Zist_NodeKind toolbar_kinds[] = {
+    ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT, ZIST_NODE_DECISION, ZIST_NODE_LOOP,
+};
 static const char *const toolbar_labels[] = {
     CA_ICON_NF_COD_COMMENT "  Chat", CA_ICON_NF_COD_SPARKLE "  Agent", CA_ICON_NF_COD_COMBINE "  Concat",
+    CA_ICON_NF_COD_GIT_COMPARE "  Decision", CA_ICON_NF_COD_SYNC "  Loop",
 };
 static const char *const toolbar_tips[] = {
     "Add the Chat node, where your messages enter the workflow",
     "Add an agent that answers its Prompt using Claude or Codex",
     "Join two texts, such as the user's message and a plan",
+    "Send a text down Pass or Fail by a rule, or by asking you",
+    "Run the nodes after it again whenever Feedback arrives, a limited number of times",
 };
+_Static_assert(sizeof(toolbar_labels) / sizeof(toolbar_labels[0]) == sizeof(toolbar_kinds) / sizeof(toolbar_kinds[0]) &&
+               sizeof(toolbar_tips) / sizeof(toolbar_tips[0]) == sizeof(toolbar_kinds) / sizeof(toolbar_kinds[0]),
+               "Every toolbar button needs a label and a tip");
 #define TOOLBAR_COUNT (sizeof(toolbar_kinds) / sizeof(toolbar_kinds[0]))
 
 struct Zist_Editor {
@@ -97,6 +109,9 @@ struct Zist_Editor {
     Zist_Workflow workflow;
     Zist_Settings settings;
     Zist_SettingsPage *settings_page;
+    Zist_SessionPage *session_page;
+    Zist_Sessions *sessions;
+    Zist_Memory *memory;
     uint64_t settings_due;
     Ca_NodeGraph graph;
     Zist_Dialogs *dialogs;
@@ -126,6 +141,7 @@ struct Zist_Editor {
 
 static Ca_Stylesheet *parse_styles(const Zist_Settings *settings);
 static void show_settings(void *context);
+static void show_sessions(void *context);
 
 /** Update the graph toolbar and footer from the current model, selection, and run. */
 static void update_controls(Zist_Editor *editor)
@@ -224,6 +240,7 @@ static void load_flow(Zist_Editor *editor)
     editor->dirty = false;
     editor->save_due = 0;
     zist_runner_set_flow(editor->runner, directory);
+    zist_sessions_set_scope(editor->sessions, editor->root, editor->flow);
     if (editor->chat) {
         zist_chat_set_flow(editor->chat, editor->flow);
         zist_chat_clear(editor->chat);
@@ -241,7 +258,10 @@ static void load_flow(Zist_Editor *editor)
     }
 }
 
-/** Switch the runner and chat to another project root; the active flow stays loaded. */
+/**
+ * Switch the runner, chat, sessions, and memory to another project root; the active flow stays loaded.
+ * A project whose memory cannot be loaded runs without one.
+ */
 static bool open_project(Zist_Editor *editor, const char *root)
 {
     char *copy = malloc(strlen(root) + 1);
@@ -250,6 +270,13 @@ static bool open_project(Zist_Editor *editor, const char *root)
     free(editor->root);
     editor->root = copy;
     zist_runner_set_project(editor->runner, root);
+    zist_runner_set_memory(editor->runner, NULL);
+    if (editor->session_page) zist_session_page_set_memory(editor->session_page, NULL);
+    zist_memory_destroy(editor->memory);
+    editor->memory = zist_memory_open(NULL, root);
+    zist_runner_set_memory(editor->runner, editor->memory);
+    if (editor->session_page) zist_session_page_set_memory(editor->session_page, editor->memory);
+    if (editor->flow) zist_sessions_set_scope(editor->sessions, root, editor->flow);
     if (editor->git) zist_git_view_set_project(editor->git, root);
     if (editor->chat) zist_chat_clear(editor->chat);
     if (editor->flow) update_title(editor);
@@ -275,6 +302,7 @@ static void flows_event(const Zist_FlowEvent *event, void *context)
                 editor->flow = name;
                 editor->flow_directory = directory;
                 zist_runner_move_flow(editor->runner, directory);
+                zist_sessions_rename_flow(editor->sessions, event->previous, name);
                 zist_chat_set_flow(editor->chat, name);
                 update_title(editor);
             } else {
@@ -345,7 +373,7 @@ static bool can_link(Ca_NodeGraph *graph, const Ca_NgPinRef *from, const Ca_NgPi
 {
     (void)graph;
     Zist_Editor *editor = context;
-    return from->pin == 0 && zist_workflow_can_link(&editor->workflow, from->node, to->node, to->pin);
+    return zist_workflow_can_link(&editor->workflow, from->node, from->pin, to->node, to->pin);
 }
 
 /** Apply a completed connect, reconnect, or disconnect gesture. */
@@ -353,7 +381,7 @@ static void link_changed(Ca_NodeGraph *graph, const Ca_NgLinkEvent *event, void 
 {
     (void)graph;
     Zist_Editor *editor = context;
-    if (zist_workflow_rewire(&editor->workflow, event->from.node, event->to.node, event->to.pin,
+    if (zist_workflow_rewire(&editor->workflow, event->from.node, event->from.pin, event->to.node, event->to.pin,
                             event->detached.node, event->detached.pin)) {
         workflow_changed(editor);
     }
@@ -364,8 +392,11 @@ static uint32_t state_color(Zist_StepState state, float pulse)
 {
     switch (state) {
     case ZIST_STEP_RUNNING: return ca_color(0.35f + 0.21f * pulse, 0.62f + 0.23f * pulse, 0.50f + 0.21f * pulse, 1.0f);
+    case ZIST_STEP_WAITING: return ca_color(0.40f + 0.25f * pulse, 0.62f + 0.18f * pulse, 0.86f, 1.0f);
+    case ZIST_STEP_BLOCKED: return 0xD2A24CFF;
     case ZIST_STEP_DONE: return 0x4E8A6FFF;
     case ZIST_STEP_FAILED: return 0xC0606BFF;
+    case ZIST_STEP_BYPASSED: return 0x4A4F57FF;
     default: return 0;
     }
 }
@@ -381,6 +412,14 @@ static const char *node_badge(const Zist_WorkflowNode *node)
         return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX" : "CLAUDE";
     case ZIST_NODE_DOCUMENT: return "DOC";
     case ZIST_NODE_SKILL: return "SKILL";
+    case ZIST_NODE_DECISION: return node->decision.mode == ZIST_DECISION_ASK ? "ASK" : "RULE";
+    case ZIST_NODE_LOOP: {
+        static char labels[ZIST_LOOP_LIMIT][12];
+        int passes = node->loop.max_iterations < 1 ? 1 : node->loop.max_iterations > ZIST_LOOP_LIMIT ? ZIST_LOOP_LIMIT :
+                     node->loop.max_iterations;
+        if (!labels[passes - 1][0]) snprintf(labels[passes - 1], sizeof(labels[0]), "×%d", passes);
+        return labels[passes - 1];
+    }
     default: return NULL;
     }
 }
@@ -413,7 +452,9 @@ static void build_canvas(Ca_Div *host, void *context)
                 .open = !zist_workflow_input(workflow, node->key, (int)j),
             });
         }
-        if (node->type->output) ca_ng_output_pin(graph, &(Ca_NgPinDesc){.label = node->type->output});
+        for (size_t j = 0; j < node->type->output_count; ++j) {
+            ca_ng_output_pin(graph, &(Ca_NgPinDesc){.label = node->type->outputs[j]});
+        }
         ca_ng_node_end(graph);
     }
 
@@ -422,9 +463,11 @@ static void build_canvas(Ca_Div *host, void *context)
         const Zist_WorkflowLink *link = &links[i];
         Zist_StepState source = zist_runner_step_state(editor->runner, link->from);
         float glow = source == ZIST_STEP_RUNNING ? pulse : source == ZIST_STEP_DONE ? 0.6f : 0.0f;
+        bool feedback = zist_workflow_is_feedback(workflow, link);
         ca_ng_wire(graph, &(Ca_NgWireDesc){
-            .src_node = link->from, .dst_node = link->to, .dst_pin = link->input,
-            .color = ca_color(0.30f + 0.26f * glow, 0.56f + 0.29f * glow, 0.49f + 0.22f * glow, 1.0f),
+            .src_node = link->from, .src_pin = link->output, .dst_node = link->to, .dst_pin = link->input,
+            .color = feedback ? ca_color(0.62f + 0.20f * glow, 0.52f + 0.18f * glow, 0.28f + 0.10f * glow, 1.0f) :
+                                ca_color(0.30f + 0.26f * glow, 0.56f + 0.29f * glow, 0.49f + 0.22f * glow, 1.0f),
         });
     }
 
@@ -635,6 +678,10 @@ static void editor_key(const Ca_Event *event, void *context)
             zist_file_workspace_show_page(editor->files, key == CA_KEY_1 ? PAGE_CHAT : PAGE_GRAPH);
             return;
         }
+        if (key == CA_KEY_3) {
+            show_sessions(editor);
+            return;
+        }
     }
     if (zist_navigation_is_editing(editor->navigation)) return;
     if (page < 0) {
@@ -780,6 +827,74 @@ static void chat_flow_clicked(void *context)
     zist_navigation_command(editor->navigation, ZIST_NAV_SHOW_FLOWS);
 }
 
+/** Tell the user why a session action failed. */
+static void show_session_error(Zist_Editor *editor, const char *heading, const char *reason)
+{
+    zist_dialog_show(editor->dialogs, &(Zist_DialogDesc){.title = "Sessions", .heading = heading, .message = reason});
+}
+
+/** Save the conversation as a session and start an empty one in the chat. */
+static void new_conversation(void *context)
+{
+    Zist_Editor *editor = context;
+    if (!zist_sessions_start_new(editor->sessions)) {
+        show_session_error(editor, "A new conversation could not be started.",
+                           "Wait for the current message to finish, or stop it, first.");
+        return;
+    }
+    zist_file_workspace_show_page(editor->files, PAGE_CHAT);
+}
+
+/** Show the Sessions page in a tab of its own. */
+static void show_sessions(void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_show_page(editor->files, PAGE_SESSIONS);
+}
+
+/** Open a saved session in the chat, first switching to its flow when that flow still exists. */
+static void open_session(const char *id, void *context)
+{
+    Zist_Editor *editor = context;
+    const Zist_SessionInfo *info = zist_sessions_find(editor->sessions, id);
+    const char *error = NULL;
+    if (!info) {
+        show_session_error(editor, "The session could not be opened.", "This session no longer exists.");
+        return;
+    }
+    if (zist_runner_busy(editor->runner)) {
+        show_session_error(editor, "The session could not be opened.",
+                           "Wait for the current message to finish, or stop it, first.");
+        return;
+    }
+    char session[ZIST_SESSION_ID_SIZE];
+    snprintf(session, sizeof(session), "%s", id);
+    if (editor->flow && strcmp(info->flow, editor->flow) && zist_flows_find(editor->flows, info->flow) &&
+        !zist_flows_activate(editor->flows, info->flow, &error)) {
+        show_session_error(editor, "The session's flow could not be opened.", error ? error : "The flow is unavailable.");
+        return;
+    }
+    if (!zist_sessions_open(editor->sessions, session, &error)) {
+        show_session_error(editor, "The session could not be opened.", error ? error : "Its file could not be read.");
+        return;
+    }
+    zist_file_workspace_show_page(editor->files, PAGE_CHAT);
+}
+
+/** Move an agent node to another provider, clearing a model the new provider does not offer. */
+static bool switch_provider(const char *key, Zist_AgentProvider provider, void *context)
+{
+    Zist_Editor *editor = context;
+    size_t index = zist_workflow_index(&editor->workflow, key);
+    Zist_WorkflowNode *node = ca_dyn_array_at(&editor->workflow.nodes, index);
+    if (!node || node->type->kind != ZIST_NODE_AGENT) return false;
+    if (node->agent.provider == provider) return true;
+    node->agent.provider = provider;
+    node->agent.model[0] = '\0';
+    workflow_changed(editor);
+    return true;
+}
+
 /** Run a title bar menu action: an editor view change or an Inspector command. */
 static void menu_selected(void *context)
 {
@@ -805,6 +920,12 @@ static void menu_selected(void *context)
         break;
     case COMMAND_SETTINGS:
         show_settings(editor);
+        break;
+    case COMMAND_SESSIONS:
+        show_sessions(editor);
+        break;
+    case COMMAND_NEW_CONVERSATION:
+        new_conversation(editor);
         break;
     case COMMAND_NAVIGATION:
         zist_navigation_command(editor->navigation, action->navigation);
@@ -846,6 +967,8 @@ static void install_menus(Zist_Editor *editor)
         {1, "New skill…", COMMAND_NAVIGATION, ZIST_NAV_NEW_SKILL},
         {2, SHORTCUT("Chat", "1"), COMMAND_CHAT, 0},
         {2, SHORTCUT("Graph", "2"), COMMAND_GRAPH, 0},
+        {2, SHORTCUT("Sessions and memory", "3"), COMMAND_SESSIONS, 0},
+        {2, "New conversation", COMMAND_NEW_CONVERSATION, 0},
         {2, NULL, 0, 0},
         {2, SHORTCUT("Toggle sidebar", "B"), COMMAND_SIDEBAR, 0},
         {2, "Toggle inspector", COMMAND_INSPECTOR, 0},
@@ -874,11 +997,13 @@ static void install_menus(Zist_Editor *editor)
     ca_window_set_title_bar_menus(editor->window, menus, MENU_COUNT);
 }
 
-/** Redraw the graph and the inspector whenever run states change. */
+/** Redraw the graph and the inspector whenever run states change; the runner emits before the shell is built. */
 static void run_event(const Zist_RunEvent *event, void *context)
 {
     Zist_Editor *editor = context;
-    if (event->type == ZIST_RUN_STATES_CHANGED || event->type == ZIST_RUN_STARTED || event->type == ZIST_RUN_FINISHED) {
+    if (!editor->canvas) return;
+    if (event->type == ZIST_RUN_STATES_CHANGED || event->type == ZIST_RUN_STARTED || event->type == ZIST_RUN_FINISHED ||
+        event->type == ZIST_RUN_PAUSED || event->type == ZIST_RUN_RESUMED || event->type == ZIST_RUN_CLEARED) {
         ca_div_invalidate(editor->canvas);
         if (editor->inspector) zist_graph_inspector_refresh(editor->inspector);
         update_controls(editor);
@@ -991,22 +1116,29 @@ static bool build_shell(Zist_Editor *editor)
     Ca_Div *tabs = ca_div_begin(&(Ca_DivDesc){.style = "zist-ws-tabs"});
     ca_div_end();
     editor->chat = zist_chat_mount(editor->window, editor->runner, &editor->workflow, &editor->settings, &(Zist_ChatCallbacks){
-        .open_link = open_chat_link, .open_flows = chat_flow_clicked, .context = editor,
+        .open_link = open_chat_link, .open_flows = chat_flow_clicked, .new_conversation = new_conversation,
+        .show_sessions = show_sessions, .switch_provider = switch_provider, .context = editor,
     });
     build_graph_page(editor);
     editor->settings_page = zist_settings_page_mount(&editor->settings, &(Zist_SettingsCallbacks){
         .changed = settings_edited, .context = editor,
     });
     Ca_Div *git_page = zist_git_view_mount_page(editor->git);
-    if (editor->chat && editor->settings_page && git_page) {
+    editor->session_page = zist_session_page_mount(editor->sessions, editor->dialogs, &(Zist_SessionPageCallbacks){
+        .open_session = open_session, .new_conversation = new_conversation, .context = editor,
+    });
+    if (editor->session_page) zist_session_page_set_memory(editor->session_page, editor->memory);
+    if (editor->chat && editor->settings_page && git_page && editor->session_page) {
         const Zist_WorkspacePage pages[] = {
             [PAGE_CHAT] = {.label = CA_ICON_NF_COD_COMMENT_DISCUSSION "  Chat", .div = zist_chat_page(editor->chat)},
             [PAGE_GRAPH] = {.label = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph", .div = editor->graph_page},
             [PAGE_SETTINGS] = {.label = CA_ICON_NF_COD_SETTINGS_GEAR "  Settings",
                                .div = zist_settings_page_div(editor->settings_page), .transient = true},
             [PAGE_GIT] = {.label = CA_ICON_NF_COD_SOURCE_CONTROL "  Git", .div = git_page, .transient = true},
+            [PAGE_SESSIONS] = {.label = CA_ICON_NF_COD_HISTORY "  Sessions",
+                               .div = zist_session_page_div(editor->session_page), .transient = true},
         };
-        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, 4, tabs,
+        editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, PAGE_COUNT, tabs,
                                                   add_open_file, editor);
         if (editor->files) {
             zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
@@ -1017,7 +1149,8 @@ static bool build_shell(Zist_Editor *editor)
     ca_split_end();
     ca_ui_end();
     if (editor->inspector) zist_graph_inspector_set_flow(editor->inspector, editor->flow);
-    return navigation_mounted && editor->chat && editor->files && editor->inspector && editor->settings_page;
+    return navigation_mounted && editor->chat && editor->files && editor->inspector && editor->settings_page &&
+           editor->session_page;
 }
 
 /** Close the project picker when its owning editor window closes. */
@@ -1033,7 +1166,7 @@ static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
     const char *const sheets[] = {
         zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
         zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
-        zist_git_view_css,
+        zist_git_view_css, zist_session_page_css,
     };
     char *preferences = zist_settings_css(settings);
     if (!preferences) return NULL;
@@ -1068,7 +1201,8 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     editor->runner = zist_runner_create();
     if (editor->runner) zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
     editor->style = parse_styles(&editor->settings);
-    if (!editor->runner || !editor->style || !ca_node_graph_init(&editor->graph) ||
+    editor->sessions = editor->runner ? zist_sessions_create(NULL, editor->runner) : NULL;
+    if (!editor->runner || !editor->sessions || !editor->style || !ca_node_graph_init(&editor->graph) ||
         !zist_runner_observe(editor->runner, run_event, editor)) {
         zist_editor_destroy(editor);
         return NULL;
@@ -1137,6 +1271,7 @@ void zist_editor_tick(Zist_Editor *editor)
     zist_dialogs_tick(editor->dialogs);
     zist_file_workspace_tick(editor->files);
     bool pending = zist_runner_tick(editor->runner);
+    if (zist_sessions_tick(editor->sessions)) pending = true;
     bool loading = zist_chat_tick(editor->chat);
     if (editor->dirty && editor->save_due && uv_hrtime() >= editor->save_due) save_workflow(editor);
     if (editor->settings_due && uv_hrtime() >= editor->settings_due) apply_settings(editor);
@@ -1165,6 +1300,7 @@ void zist_editor_close(Zist_Editor *editor)
         zist_settings_page_close(editor->settings_page);
         zist_model_catalog_close(editor->models);
         save_workflow(editor);
+        zist_sessions_flush(editor->sessions);
         zist_dialogs_close(editor->dialogs);
         zist_navigation_close_picker(editor->navigation);
     }
@@ -1182,13 +1318,17 @@ void zist_editor_destroy(Zist_Editor *editor)
     zist_model_catalog_destroy(editor->models);
     /* Git's processes and watches live on the libuv loop that destroying the runner shuts down. */
     zist_git_view_destroy(editor->git);
+    zist_sessions_flush(editor->sessions);
     zist_runner_destroy(editor->runner);
+    zist_sessions_destroy(editor->sessions);
+    zist_memory_destroy(editor->memory);
     zist_chat_destroy(editor->chat);
     zist_graph_inspector_destroy(editor->inspector);
     ca_node_graph_destroy(&editor->graph);
     zist_workflow_destroy(&editor->workflow);
     zist_navigation_destroy(editor->navigation);
     zist_dialogs_destroy(editor->dialogs);
+    zist_session_page_destroy(editor->session_page);
     zist_flows_destroy(editor->flows);
     zist_file_workspace_destroy(editor->files);
     ca_css_destroy(editor->style);

@@ -14,6 +14,12 @@ typedef struct {
     Zist_MarkdownOpenFn open_link;
     /** Open the flow switcher. */
     void (*open_flows)(void *context);
+    /** Save the conversation and start a new one. */
+    void (*new_conversation)(void *context);
+    /** Show the saved sessions and the project's memory. */
+    void (*show_sessions)(void *context);
+    /** Move an agent node to another provider so a paused run can continue there. Returns false when it cannot. */
+    bool (*switch_provider)(const char *node, Zist_AgentProvider provider, void *context);
     void *context;
 } Zist_ChatCallbacks;
 
@@ -47,10 +53,13 @@ bool zist_chat_close_viewer(Zist_Chat *chat);
 /** Send the composer's text and attachments through the workflow. */
 void zist_chat_send(Zist_Chat *chat);
 
-/** Stop the running message. */
+/** Pause the running message; it can be resumed or discarded from the chat. */
 void zist_chat_stop(Zist_Chat *chat);
 
-/** Discard the transcript after the runner's sessions were reset. */
+/** Continue a paused message, or retry the failed steps of the last one. */
+void zist_chat_resume(Zist_Chat *chat);
+
+/** Discard the transcript and the composer's state. The runner clears it by itself when its conversation ends. */
 void zist_chat_clear(Zist_Chat *chat);
 
 /** Refresh the composer's summary after the workflow changed. */

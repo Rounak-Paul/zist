@@ -114,8 +114,11 @@ void zist_agent_finish(Zist_Agent *agent, bool success, const char *message)
 {
     if (!agent->busy) return;
     agent->busy = false;
+    bool limited = !success && agent->limited;
+    agent->limited = false;
     clear_approvals(agent);
-    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_FINISHED, .success = success, .text = message});
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_FINISHED, .success = success, .text = message,
+                                             .limited = limited});
 }
 
 void zist_agent_receive_line(const char *line, void *context)

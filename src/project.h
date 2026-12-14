@@ -27,6 +27,12 @@ typedef enum { ZIST_INSTRUCTION, ZIST_SKILL } Zist_DocumentKind;
 
 enum { ZIST_DOCUMENT_NAME_LIMIT = 96, ZIST_DOCUMENT_LIMIT = 16384, ZIST_FILE_VIEW_LIMIT = 262144 };
 
+/**
+ * Resolve a home folder as a root for Zist's data under .zist, without building a tree.
+ * @param directory Folder to use, or NULL for the user's home folder.
+ */
+bool zist_project_open_home(Zist_Project *home, const char *directory);
+
 /** Open a directory as the project. A null directory means the current working directory. */
 bool zist_project_open(Zist_Project *project, const char *directory);
 
@@ -92,6 +98,12 @@ bool zist_project_ensure_directory(const Zist_Project *project, const char *path
 
 /** Read a bounded UTF-8 data file such as a flow document, or NULL when absent, binary, or too large. */
 char *zist_project_read_data(const Zist_Project *project, const char *path);
+
+/**
+ * Read a UTF-8 data file like zist_project_read_data with a caller-chosen size limit.
+ * @param limit Largest accepted file in bytes; a longer file reads as NULL.
+ */
+char *zist_project_read_data_limited(const Zist_Project *project, const char *path, size_t limit);
 
 /** Atomically replace or create a data file whose parent folder exists within root. */
 bool zist_project_write_data(const Zist_Project *project, const char *path, const char *content);

@@ -5,6 +5,7 @@
 #include "project.h"
 
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -695,6 +696,26 @@ char *zist_project_save_document(const Zist_Project *project, Zist_DocumentKind 
     return NULL;
 }
 
+bool zist_project_open_home(Zist_Project *home, const char *directory)
+{
+    char buffer[4096];
+    size_t size = sizeof(buffer);
+    memset(home, 0, sizeof(*home));
+    if (!directory) {
+        if (uv_os_homedir(buffer, &size) < 0) return false;
+        directory = buffer;
+    }
+    uv_fs_t request;
+    int status = uv_fs_realpath(NULL, &request, directory, NULL);
+    if (status >= 0) {
+        size_t length = strlen(request.ptr) + 1;
+        home->root = malloc(length);
+        if (home->root) memcpy(home->root, request.ptr, length);
+    }
+    uv_fs_req_cleanup(&request);
+    return home->root != NULL;
+}
+
 bool zist_project_ensure_directory(const Zist_Project *project, const char *path)
 {
     char *directory = ensure_directory(project, path);
@@ -705,10 +726,14 @@ bool zist_project_ensure_directory(const Zist_Project *project, const char *path
 
 char *zist_project_read_data(const Zist_Project *project, const char *path)
 {
-    enum { DATA_LIMIT = 4 * 1024 * 1024 };
+    return zist_project_read_data_limited(project, path, 4 * 1024 * 1024);
+}
+
+char *zist_project_read_data_limited(const Zist_Project *project, const char *path, size_t limit)
+{
     bool truncated = false;
     const char *note;
-    char *text = read_text(project, path, DATA_LIMIT, &truncated, &note);
+    char *text = read_text(project, path, limit > INT_MAX ? INT_MAX : (int)limit, &truncated, &note);
     if (text && (truncated || !zist_project_valid_utf8(text))) {
         free(text);
         text = NULL;

@@ -1,0 +1,326 @@
+#include "memory.h"
+#include "runner_internal.h"
+#include "sessions.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <uv.h>
+#include <yyjson.h>
+
+static int failures;
+
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+        ++failures; \
+    } \
+} while (0)
+
+/* Two messages: the first was answered by a planner and a worker and judged by a gate; the second is current. */
+static const char conversation[] =
+    "{\"turns\":["
+    "{\"message\":\"Plan the login page\",\"outcome\":\"done\",\"items\":["
+    "{\"kind\":\"agent\",\"key\":\"planner\",\"title\":\"Planner\",\"provider\":\"claude\",\"state\":\"done\","
+    "\"text\":\"PLAN-ALPHA\"},"
+    "{\"kind\":\"agent\",\"key\":\"worker\",\"title\":\"Worker\",\"provider\":\"claude\",\"state\":\"done\","
+    "\"text\":\"WORK-ALPHA\"},"
+    "{\"kind\":\"decision\",\"key\":\"gate\",\"title\":\"Gate\",\"success\":false}]},"
+    "{\"message\":\"Now add tests\",\"outcome\":\"done\",\"items\":[]}],"
+    "\"agents\":[{\"key\":\"worker\",\"provider\":\"claude\",\"lanes\":["
+    "{\"provider\":\"claude\",\"resume\":\"session-1\",\"seen\":0}]}]}";
+
+/** Load a conversation into a runner from JSON text. */
+static bool load(Zist_Runner *runner, const char *json)
+{
+    yyjson_doc *doc = yyjson_read(json, strlen(json), 0);
+    const char *error = NULL;
+    bool loaded = doc && zist_runner_load(runner, yyjson_doc_get_root(doc), &error);
+    if (!loaded) fprintf(stderr, "load failed: %s\n", error ? error : "invalid JSON");
+    yyjson_doc_free(doc);
+    return loaded;
+}
+
+/** Serialize a runner's conversation as owned JSON text. */
+static char *save(const Zist_Runner *runner)
+{
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
+    if (root) yyjson_mut_doc_set_root(doc, root);
+    char *json = root && zist_runner_save(runner, doc, root) ? yyjson_mut_write(doc, 0, NULL) : NULL;
+    yyjson_mut_doc_free(doc);
+    return json;
+}
+
+/** Find the runner's stored session for a node. */
+static Session *session_of(const Zist_Runner *runner, const char *key)
+{
+    Session *const *sessions = runner->sessions.data;
+    for (size_t i = 0; i < runner->sessions.count; ++i) {
+        if (!strcmp(sessions[i]->key, key)) return sessions[i];
+    }
+    return NULL;
+}
+
+/** Make an unconnected agent step for a node, so only the conversation and memory shape its prompt. */
+static Step agent_step(const char *key, Session *session, Zist_AgentProvider provider)
+{
+    Step step = {.kind = ZIST_NODE_AGENT, .session = session, .branch = -1};
+    snprintf(step.key, sizeof(step.key), "%s", key);
+    step.config = (Zist_AgentConfig){.provider = provider, .share_history = true, .use_memory = true};
+    for (int i = 0; i < ZIST_NODE_INPUT_LIMIT; ++i) step.inputs[i] = (StepInput){.step = SIZE_MAX};
+    return step;
+}
+
+/** A continued session is told what other agents said in earlier messages, once, but never its own replies. */
+static void test_history(Zist_Runner *runner)
+{
+    Session *worker = session_of(runner, "worker");
+    CHECK(worker && worker->lanes[ZIST_PROVIDER_CLAUDE].resume);
+    if (!worker) return;
+
+    Step step = agent_step("worker", worker, ZIST_PROVIDER_CLAUDE);
+    CHECK(runner_compose_prompt(runner, &step, "Write the tests"));
+    const char *prompt = step.prompt ? step.prompt : "";
+    CHECK(strstr(prompt, "<conversation_history>"));
+    CHECK(strstr(prompt, "Plan the login page"));
+    CHECK(strstr(prompt, "PLAN-ALPHA"));
+    CHECK(!strstr(prompt, "WORK-ALPHA"));
+    CHECK(strstr(prompt, "Decision Gate: Fail"));
+    CHECK(!strstr(prompt, "Now add tests"));
+    size_t length = strlen(prompt);
+    CHECK(length >= 15 && !strcmp(prompt + length - 15, "Write the tests"));
+    CHECK(step.pending.seen == 1);
+
+    worker->lanes[ZIST_PROVIDER_CLAUDE].seen = step.pending.seen;
+    CHECK(runner_compose_prompt(runner, &step, "Again"));
+    CHECK(step.prompt && !strstr(step.prompt, "<conversation_history>"));
+
+    Step switched = agent_step("worker", worker, ZIST_PROVIDER_CODEX);
+    CHECK(runner_compose_prompt(runner, &switched, "Continue on Codex"));
+    CHECK(switched.prompt && strstr(switched.prompt, "WORK-ALPHA") && strstr(switched.prompt, "PLAN-ALPHA"));
+
+    Step isolated = agent_step("worker", worker, ZIST_PROVIDER_CODEX);
+    isolated.config.share_history = false;
+    CHECK(runner_compose_prompt(runner, &isolated, "Alone"));
+    CHECK(isolated.prompt && !strcmp(isolated.prompt, "Alone"));
+
+    Step interrupted = agent_step("worker", worker, ZIST_PROVIDER_CLAUDE);
+    interrupted.interrupted = true;
+    CHECK(runner_compose_prompt(runner, &interrupted, "Finish"));
+    CHECK(interrupted.prompt && strstr(interrupted.prompt, "<resumed>"));
+
+    free(step.prompt);
+    free(switched.prompt);
+    free(isolated.prompt);
+    free(interrupted.prompt);
+}
+
+/** Project memory reaches every agent that uses it, and a continued session is told again only after it changes. */
+static void test_memory(Zist_Runner *runner, const char *home)
+{
+    Zist_Memory *memory = zist_memory_open(home, "/projects/context");
+    CHECK(memory && zist_memory_add(memory, "The API lives in server/", "You"));
+    if (!memory) return;
+    zist_runner_set_memory(runner, memory);
+    Session *worker = session_of(runner, "worker");
+    if (!worker) {
+        zist_runner_set_memory(runner, NULL);
+        zist_memory_destroy(memory);
+        return;
+    }
+    Step step = agent_step("worker", worker, ZIST_PROVIDER_CLAUDE);
+    CHECK(runner_compose_prompt(runner, &step, "Go"));
+    CHECK(step.prompt && strstr(step.prompt, "<project_memory>") && strstr(step.prompt, "- The API lives in server/"));
+    CHECK(step.prompt && strstr(step.prompt, "<remember>"));
+
+    worker->lanes[ZIST_PROVIDER_CLAUDE].memory_hash = step.pending.memory_hash;
+    CHECK(runner_compose_prompt(runner, &step, "Go"));
+    CHECK(step.prompt && !strstr(step.prompt, "<project_memory>"));
+
+    CHECK(zist_memory_add(memory, "Run ctest after building", "Worker"));
+    CHECK(runner_compose_prompt(runner, &step, "Go"));
+    CHECK(step.prompt && strstr(step.prompt, "- Run ctest after building"));
+
+    Step without = agent_step("worker", worker, ZIST_PROVIDER_CLAUDE);
+    without.config.use_memory = false;
+    CHECK(runner_compose_prompt(runner, &without, "Go"));
+    CHECK(without.prompt && !strstr(without.prompt, "<project_memory>"));
+
+    free(step.prompt);
+    free(without.prompt);
+    zist_runner_set_memory(runner, NULL);
+    zist_memory_destroy(memory);
+}
+
+/** A saved conversation loads back into an equal one, lanes included. */
+static void test_round_trip(const Zist_Runner *runner)
+{
+    char *first = save(runner);
+    CHECK(first && strstr(first, "session-1"));
+    Zist_Runner *copy = zist_runner_create();
+    CHECK(copy && first && load(copy, first));
+    char *second = copy ? save(copy) : NULL;
+    CHECK(first && second && !strcmp(first, second));
+    CHECK(copy && zist_runner_turn_count(copy) == 2);
+    CHECK(copy && zist_runner_first_message(copy) && !strcmp(zist_runner_first_message(copy), "Plan the login page"));
+    CHECK(copy && !zist_runner_can_resume(copy) && zist_runner_phase(copy) == ZIST_RUN_IDLE);
+    free(first);
+    free(second);
+    zist_runner_destroy(copy);
+
+    Zist_Runner *broken = zist_runner_create();
+    yyjson_doc *doc = yyjson_read("{\"turns\":3}", 11, 0);
+    const char *error = NULL;
+    CHECK(broken && doc && !zist_runner_load(broken, yyjson_doc_get_root(doc), &error) && error);
+    yyjson_doc_free(doc);
+    zist_runner_destroy(broken);
+}
+
+/** Write a file under home, creating nothing else. */
+static bool write_file(const char *home, const char *relative, const char *text)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", home, relative);
+    FILE *file = fopen(path, "wb");
+    if (!file) return false;
+    bool written = fputs(text, file) >= 0;
+    return fclose(file) == 0 && written;
+}
+
+/** Report whether a file under home exists. */
+static bool file_exists(const char *home, const char *relative)
+{
+    char path[1200];
+    snprintf(path, sizeof(path), "%s/%s", home, relative);
+    FILE *file = fopen(path, "rb");
+    if (file) fclose(file);
+    return file != NULL;
+}
+
+/** Sessions are listed from their summaries, opened from their conversations, renamed, and deleted with both files. */
+static void test_sessions(const char *home)
+{
+    char folder[1200];
+    uv_fs_t request;
+    snprintf(folder, sizeof(folder), "%s/.zist", home);
+    uv_fs_mkdir(NULL, &request, folder, 0755, NULL);
+    uv_fs_req_cleanup(&request);
+    snprintf(folder, sizeof(folder), "%s/.zist/sessions", home);
+    uv_fs_mkdir(NULL, &request, folder, 0755, NULL);
+    uv_fs_req_cleanup(&request);
+    CHECK(write_file(home, ".zist/sessions/s1-abc.json",
+                     "{\"version\":2,\"id\":\"s1-abc\",\"title\":\"Login work\",\"project\":\"/projects/context\","
+                     "\"flow\":\"Default\",\"created\":100,\"updated\":300,\"messages\":2,\"status\":\"paused\"}"));
+    CHECK(write_file(home, ".zist/sessions/s1-abc.conversation.json", conversation));
+    CHECK(write_file(home, ".zist/sessions/s2-def.json",
+                     "{\"version\":2,\"id\":\"s2-def\",\"title\":\"Lost\",\"project\":\"/projects/context\","
+                     "\"flow\":\"Default\",\"created\":100,\"updated\":200,\"messages\":1,\"status\":\"idle\"}"));
+    CHECK(write_file(home, ".zist/sessions/s3-ghi.json",
+                     "{\"version\":2,\"id\":\"s3-ghi\",\"title\":\"Elsewhere\",\"project\":\"/projects/other\","
+                     "\"flow\":\"Default\",\"created\":100,\"updated\":400,\"messages\":1,\"status\":\"idle\"}"));
+    CHECK(write_file(home, ".zist/sessions/broken.json", "{not json"));
+
+    Zist_Runner *runner = zist_runner_create();
+    Zist_Sessions *sessions = runner ? zist_sessions_create(home, runner) : NULL;
+    CHECK(sessions);
+    if (!sessions) {
+        zist_runner_destroy(runner);
+        return;
+    }
+    CHECK(zist_sessions_set_scope(sessions, "/projects/context", "Default"));
+    size_t count = 0;
+    const Zist_SessionInfo *list = zist_sessions_list(sessions, &count);
+    CHECK(count == 2 && list && !strcmp(list[0].id, "s1-abc") && list[0].messages == 2 &&
+          list[0].status == ZIST_SESSION_PAUSED);
+    CHECK(zist_sessions_find(sessions, "s3-ghi") && !zist_sessions_active(sessions));
+
+    const char *error = NULL;
+    CHECK(!zist_sessions_open(sessions, "s2-def", &error) && error);
+    CHECK(!zist_sessions_open(sessions, "missing", &error) && error);
+    CHECK(zist_sessions_open(sessions, "s1-abc", &error));
+    CHECK(zist_sessions_active(sessions) && !strcmp(zist_sessions_active(sessions), "s1-abc"));
+    CHECK(zist_runner_turn_count(runner) == 2);
+
+    CHECK(zist_sessions_rename(sessions, "s1-abc", "Renamed"));
+    CHECK(!strcmp(zist_sessions_find(sessions, "s1-abc")->title, "Renamed"));
+    CHECK(zist_sessions_rename(sessions, "s1-abc", "   "));
+    CHECK(!strcmp(zist_sessions_find(sessions, "s1-abc")->title, "Plan the login page"));
+    CHECK(!zist_sessions_rename(sessions, "s2-def", " "));
+    CHECK(!strcmp(zist_sessions_find(sessions, "s2-def")->title, "Lost"));
+    CHECK(zist_sessions_flush(sessions));
+
+    CHECK(zist_sessions_remove(sessions, "s1-abc"));
+    CHECK(!file_exists(home, ".zist/sessions/s1-abc.json") && !file_exists(home, ".zist/sessions/s1-abc.conversation.json"));
+    CHECK(!zist_sessions_active(sessions) && zist_runner_turn_count(runner) == 0);
+    list = zist_sessions_list(sessions, &count);
+    CHECK(count == 1 && !strcmp(list[0].id, "s2-def"));
+
+    zist_runner_destroy(runner);
+    zist_sessions_destroy(sessions);
+}
+
+/** Rules decide by the start, the whole, or any part of the value; usage-limit failures are recognized. */
+static void test_rules(void)
+{
+    Zist_DecisionConfig starts = {.mode = ZIST_DECISION_STARTS_WITH};
+    snprintf(starts.pattern, sizeof(starts.pattern), " VERDICT: APPROVED ");
+    CHECK(runner_decision_passes(&starts, "\n**verdict: approved** all good"));
+    CHECK(runner_decision_passes(&starts, "## VERDICT: APPROVED"));
+    CHECK(runner_decision_passes(&starts, "Let me check the diff.\n\n- **VERDICT: APPROVED**\nAll good"));
+    CHECK(!runner_decision_passes(&starts, "VERDICT: CHANGES NEEDED\nThis is not VERDICT: APPROVED yet"));
+    CHECK(!runner_decision_passes(&starts, "VERDICT: CHANGES REQUESTED"));
+    CHECK(!runner_decision_passes(&starts, NULL));
+    starts.case_sensitive = true;
+    CHECK(!runner_decision_passes(&starts, "verdict: approved"));
+
+    Zist_DecisionConfig contains = {.mode = ZIST_DECISION_CONTAINS};
+    snprintf(contains.pattern, sizeof(contains.pattern), "lgtm");
+    CHECK(runner_decision_passes(&contains, "Looks fine, LGTM."));
+    CHECK(!runner_decision_passes(&contains, "Needs work"));
+
+    Zist_DecisionConfig equals = {.mode = ZIST_DECISION_EQUALS};
+    snprintf(equals.pattern, sizeof(equals.pattern), "yes");
+    CHECK(runner_decision_passes(&equals, "  Yes \n"));
+    CHECK(!runner_decision_passes(&equals, "yes please"));
+
+    Zist_DecisionConfig empty = {.mode = ZIST_DECISION_CONTAINS};
+    CHECK(!runner_decision_passes(&empty, "anything"));
+
+    CHECK(runner_usage_limited("Claude AI usage limit reached|1760000000"));
+    CHECK(runner_usage_limited("You've hit your limit · resets 5pm"));
+    CHECK(runner_usage_limited("error: usageLimitExceeded"));
+    CHECK(!runner_usage_limited("The build failed"));
+    CHECK(!runner_usage_limited(NULL));
+    CHECK(runner_missing_session("No conversation found with session ID: abc"));
+}
+
+int main(void)
+{
+    uv_fs_t request;
+    if (uv_fs_mkdtemp(NULL, &request, "/tmp/zist-runner-XXXXXX", NULL) < 0) {
+        fprintf(stderr, "FAIL: could not create a temporary folder\n");
+        return 1;
+    }
+    char home[1024];
+    snprintf(home, sizeof(home), "%s", request.path);
+    uv_fs_req_cleanup(&request);
+
+    Zist_Runner *runner = zist_runner_create();
+    CHECK(runner && load(runner, conversation));
+    if (runner) {
+        test_history(runner);
+        test_memory(runner, home);
+        test_round_trip(runner);
+    }
+    test_rules();
+    zist_runner_destroy(runner);
+    test_sessions(home);
+
+    char command[1100];
+    snprintf(command, sizeof(command), "rm -rf '%s'", home);
+    if (system(command) != 0) fprintf(stderr, "warning: could not remove %s\n", home);
+    if (failures) fprintf(stderr, "%d check(s) failed\n", failures);
+    return failures ? 1 : 0;
+}

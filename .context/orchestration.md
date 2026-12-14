@@ -1,7 +1,7 @@
 # Orchestration (chat → graph → CLI agents)
 
 - Product goal: one chat box drives a user-built pipeline of Claude Code and Codex agents that use the user's own subscriptions. The graph replaces copying plans, instructions, and skills between CLIs by hand. File tabs are a read-mostly IDE.
-- `src/workflow.c` holds the model. Node kinds: Chat (only one; outputs Message), Document (Text), Skill (Skill), Concat (Text A + Text B → Text), and Agent (inputs Prompt, Instructions, Skills; output Reply). An agent has a provider, an access level (Read/Ask/Edit; None is accepted as Read in the UI), and an optional model. Document and Skill `source_path` values are relative to the flow folder, or to the project root when `scope` is `project` (only files added from the project tree are project-scoped). Links that would form a cycle are rejected. JSON: `{version:1,nodes:[{key,type,x,y,title?,source?,scope?,provider,access,model?}],links:[{from,to,input}]}`.
+- `src/workflow.c` holds the model. Node kinds: Chat (only one; outputs Message), Document (Text), Skill (Skill), Concat (Text A + Text B → Text), Agent (inputs Prompt, Instructions, Skills; output Reply), Decision (Value → Pass/Fail) and Loop (Start, Feedback → Text); see `sessions-memory.md`. Node types list `outputs[]`/`output_count`; links carry `output`. An agent has a provider, an access level (Read/Ask/Edit; None is accepted as Read in the UI), and an optional model. Document and Skill `source_path` values are relative to the flow folder, or to the project root when `scope` is `project` (only files added from the project tree are project-scoped). Links that would form a cycle are rejected except into a Loop's Feedback. JSON: `{version:1,nodes:[{key,type,x,y,title?,source?,scope?,provider,access,model?,fallback?,history?,memory?,mode?,pattern?,case_sensitive?,max_iterations?}],links:[{from,output?,to,input}]}`.
 - The graph is the active flow's `.zf` (see `flows.md`), saved via `zist_flows_write` about 400 ms after the last change, on close, and before any rename/duplicate/remove/switch (`ZIST_FLOWS_WILL_CHANGE`). An unreadable `.zf` loads as an empty graph and saving is blocked so the file is never overwritten. `zist_runner_set_flow` resets sessions (switching flows starts a new conversation); `zist_runner_move_flow` follows a rename and keeps them.
 - `src/runner.c` (`Zist_Runner`, observer events in `runner.h`) snapshots the workflow for each message. Steps resolve once their inputs settle:
   - Chat resolves to the message plus composed attachments (see `chat-attachments.md`), Document and Skill to file contents, and Concat to its inputs joined with a blank line.
@@ -9,7 +9,8 @@
   - Independent branches run in parallel.
   - Each Agent node keeps a session across messages. A session resumes when the provider, model, or access changes, and resets when the provider changes.
   - Agents always open with `isolated=true`.
-  - Instructions and skills go in a preamble (`<instructions>`/`<skills>`) on a session's first prompt, and again whenever they change.
+  - Prompts carry instructions/skills, project memory, and the earlier conversation that the session has not seen (`runner_prompt.c`; see `sessions-memory.md`).
+  - `runner.c` is the engine, `runner_prompt.c` composes prompts and rules, and `runner_store.c` saves and loads conversations; `runner_internal.h` holds the shared structs.
   - `zist_runner_tick` polls the agents. The editor ticks it and requests frames at 30 Hz while busy.
 - Isolation flags:
   - Claude: `--setting-sources ""`, `--disable-slash-commands`, `--strict-mcp-config`, plus per-access tools/permission mode.
@@ -21,8 +22,8 @@
   - Turns hold agent items, and each item is an ordered list of segments appended in the order events arrive: reply text (Markdown), thinking, tool calls, and approvals. Each segment has its own builder, so a streamed delta rebuilds one segment; adding a segment rebuilds the item. A reply that comes after a tool call therefore appears below it, not above.
   - Thinking (`ZIST_RUN_STEP_THINKING`) streams into a block that folds to "Thought for Ns" once the agent moves on (per the Reasoning setting); click to open it again. A tool call (`ZIST_RUN_STEP_ACTIVITY`, started then finished by `id`) is one row with its tool, input, and outcome; click for the full input and output. Approvals are Allow/Deny cards while pending and one-line records afterwards ("Auto-approved Bash"). A finished item closes still-running tools and unanswered approvals.
   - Notices and errors appear too.
-  - The composer has a multiline input with `on_submit` (a Causality input option): Enter sends and Shift+Enter inserts a newline. Cmd/Ctrl+Enter also sends. Send becomes Stop while running. The + button starts a new chat and resets sessions. A flow summary shows the agents ordered by x position, or errors.
-  - The transcript follows new output until the user scrolls up. It is not persisted.
+  - The composer has a multiline input with `on_submit` (a Causality input option): Enter sends and Shift+Enter inserts a newline. Cmd/Ctrl+Enter also sends. Send becomes Stop (pause) while running. The + button saves the session and starts a new conversation (`new_conversation` callback); the history button opens Sessions. A flow summary shows the agents ordered by x position, or errors.
+  - The transcript follows new output until the user scrolls up. It is persisted through sessions and rebuilt from replayed events.
 - Live-verified on macOS:
   - Claude haiku → Codex chained across two turns, with session continuity, injected instructions, and usage.
   - Approval round-trips for both providers.

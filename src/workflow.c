@@ -8,19 +8,37 @@
 
 static const char *const agent_inputs[] = {"Prompt", "Instructions", "Skills"};
 static const char *const concat_inputs[] = {"Text A", "Text B"};
+static const char *const decision_inputs[] = {"Value"};
+static const char *const loop_inputs[] = {"Start", "Feedback"};
+static const char *const message_output[] = {"Message"};
+static const char *const text_output[] = {"Text"};
+static const char *const skill_output[] = {"Skill"};
+static const char *const reply_output[] = {"Reply"};
+static const char *const decision_outputs[] = {"Pass", "Fail"};
 
 static const Zist_NodeType node_types[ZIST_NODE_KIND_COUNT] = {
     [ZIST_NODE_CHAT] = {.kind = ZIST_NODE_CHAT, .id = "chat", .name = "Chat", .accent = 0x1F3A44FF,
-                        .output = "Message"},
+                        .outputs = message_output, .output_count = 1},
     [ZIST_NODE_DOCUMENT] = {.kind = ZIST_NODE_DOCUMENT, .id = "document", .name = "Document",
-                            .accent = 0x223D35FF, .output = "Text"},
+                            .accent = 0x223D35FF, .outputs = text_output, .output_count = 1},
     [ZIST_NODE_SKILL] = {.kind = ZIST_NODE_SKILL, .id = "skill", .name = "Skill", .accent = 0x372E4CFF,
-                         .output = "Skill"},
+                         .outputs = skill_output, .output_count = 1},
     [ZIST_NODE_CONCAT] = {.kind = ZIST_NODE_CONCAT, .id = "concat", .name = "Concat", .accent = 0x24364AFF,
-                          .inputs = concat_inputs, .input_count = 2, .output = "Text"},
+                          .inputs = concat_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
     [ZIST_NODE_AGENT] = {.kind = ZIST_NODE_AGENT, .id = "agent", .name = "Agent", .accent = 0x3F3426FF,
-                         .inputs = agent_inputs, .input_count = 3, .output = "Reply"},
+                         .inputs = agent_inputs, .input_count = 3, .outputs = reply_output, .output_count = 1},
+    [ZIST_NODE_DECISION] = {.kind = ZIST_NODE_DECISION, .id = "decision", .name = "Decision", .accent = 0x45302FFF,
+                            .inputs = decision_inputs, .input_count = 1, .outputs = decision_outputs,
+                            .output_count = 2},
+    [ZIST_NODE_LOOP] = {.kind = ZIST_NODE_LOOP, .id = "loop", .name = "Loop", .accent = 0x2F3B24FF,
+                        .inputs = loop_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
 };
+
+static const char *const decision_mode_ids[ZIST_DECISION_MODE_COUNT] = {"contains", "starts_with", "equals", "ask"};
+static const char *const decision_mode_names[ZIST_DECISION_MODE_COUNT] = {
+    "Contains", "A line starts with", "Equals", "Ask me",
+};
+enum { DEFAULT_LOOP_ITERATIONS = 3 };
 
 static const char *const provider_ids[ZIST_PROVIDER_COUNT] = {"claude", "codex"};
 static const char *const access_ids[ZIST_ACCESS_COUNT] = {"none", "read", "ask", "edit"};
@@ -28,6 +46,11 @@ static const char *const access_ids[ZIST_ACCESS_COUNT] = {"none", "read", "ask",
 const Zist_NodeType *zist_node_type(Zist_NodeKind kind)
 {
     return kind < ZIST_NODE_KIND_COUNT ? &node_types[kind] : NULL;
+}
+
+const char *zist_decision_mode_name(Zist_DecisionMode mode)
+{
+    return mode < ZIST_DECISION_MODE_COUNT ? decision_mode_names[mode] : "";
 }
 
 /** Copy an optional text field into workflow-owned storage. */
@@ -88,7 +111,10 @@ static Zist_WorkflowNode *insert(Zist_Workflow *workflow, const Zist_NodeType *t
     if (!type || (type->kind == ZIST_NODE_CHAT && zist_workflow_chat(workflow))) return NULL;
     Zist_WorkflowNode node = {.type = type, .x = x, .y = y,
                               .title = copy_field(title), .source_path = copy_field(source_path),
-                              .agent = {.provider = ZIST_PROVIDER_CLAUDE, .access = ZIST_ACCESS_ASK}};
+                              .agent = {.provider = ZIST_PROVIDER_CLAUDE, .access = ZIST_ACCESS_ASK,
+                                        .share_history = true, .use_memory = true},
+                              .decision = {.mode = ZIST_DECISION_CONTAINS},
+                              .loop = {.max_iterations = DEFAULT_LOOP_ITERATIONS}};
     snprintf(node.key, sizeof(node.key), "%s", key);
     if ((title && *title && !node.title) || (source_path && *source_path && !node.source_path) ||
         !ca_dyn_array_push(&workflow->nodes, &node)) {
@@ -168,7 +194,13 @@ const Zist_WorkflowLink *zist_workflow_input(const Zist_Workflow *workflow, cons
     return ca_dyn_array_at_const(&workflow->links, input_index(workflow, key, input));
 }
 
-/** Report whether target can be reached from start by following links downstream. */
+bool zist_workflow_is_feedback(const Zist_Workflow *workflow, const Zist_WorkflowLink *link)
+{
+    const Zist_WorkflowNode *node = ca_dyn_array_at_const(&workflow->nodes, zist_workflow_index(workflow, link->to));
+    return node && node->type->kind == ZIST_NODE_LOOP && link->input == ZIST_LOOP_FEEDBACK;
+}
+
+/** Report whether target can be reached from start by following links downstream, setting Feedback wires aside. */
 static bool reaches(const Zist_Workflow *workflow, size_t start, size_t target)
 {
     size_t count = workflow->nodes.count;
@@ -189,7 +221,7 @@ static bool reaches(const Zist_Workflow *workflow, size_t start, size_t target)
         }
         const char *key = ((const Zist_WorkflowNode *)workflow->nodes.data)[node].key;
         for (size_t i = 0; i < workflow->links.count; ++i) {
-            if (strcmp(links[i].from, key)) continue;
+            if (strcmp(links[i].from, key) || zist_workflow_is_feedback(workflow, &links[i])) continue;
             size_t next = zist_workflow_index(workflow, links[i].to);
             if (next != SIZE_MAX && !seen[next]) {
                 seen[next] = true;
@@ -202,23 +234,26 @@ static bool reaches(const Zist_Workflow *workflow, size_t start, size_t target)
     return found;
 }
 
-bool zist_workflow_can_link(const Zist_Workflow *workflow, const char *from, const char *to, int input)
+bool zist_workflow_can_link(const Zist_Workflow *workflow, const char *from, int output, const char *to, int input)
 {
     size_t src = zist_workflow_index(workflow, from);
     size_t dst = zist_workflow_index(workflow, to);
+    if (src == SIZE_MAX || dst == SIZE_MAX || src == dst) return false;
     const Zist_WorkflowNode *nodes = workflow->nodes.data;
-    return src != SIZE_MAX && dst != SIZE_MAX && src != dst && nodes[src].type->output &&
-           input >= 0 && (size_t)input < nodes[dst].type->input_count && !reaches(workflow, dst, src);
+    if (output < 0 || (size_t)output >= nodes[src].type->output_count ||
+        input < 0 || (size_t)input >= nodes[dst].type->input_count) return false;
+    bool feedback = nodes[dst].type->kind == ZIST_NODE_LOOP && input == ZIST_LOOP_FEEDBACK;
+    return feedback || !reaches(workflow, dst, src);
 }
 
-bool zist_workflow_rewire(Zist_Workflow *workflow, const char *from, const char *to, int input,
+bool zist_workflow_rewire(Zist_Workflow *workflow, const char *from, int output, const char *to, int input,
                           const char *detached, int detached_input)
 {
     size_t old = input_index(workflow, detached, detached_input);
     if (!to) return old != SIZE_MAX && ca_dyn_array_erase_unordered(&workflow->links, old);
-    if (!zist_workflow_can_link(workflow, from, to, input)) return false;
+    if (!zist_workflow_can_link(workflow, from, output, to, input)) return false;
 
-    Zist_WorkflowLink value = {.input = input};
+    Zist_WorkflowLink value = {.output = output, .input = input};
     snprintf(value.from, sizeof(value.from), "%s", from);
     snprintf(value.to, sizeof(value.to), "%s", to);
     size_t target = input_index(workflow, to, input);
@@ -271,13 +306,23 @@ char *zist_workflow_serialize(const Zist_Workflow *workflow)
             ok = yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[node->agent.provider]) &&
                  yyjson_mut_obj_add_str(doc, item, "access", access_ids[node->agent.access]) &&
                  (!node->agent.model[0] || yyjson_mut_obj_add_str(doc, item, "model", node->agent.model)) &&
-                 (!node->agent.auto_approve || yyjson_mut_obj_add_bool(doc, item, "auto_approve", true));
+                 (!node->agent.auto_approve || yyjson_mut_obj_add_bool(doc, item, "auto_approve", true)) &&
+                 (!node->agent.fallback || yyjson_mut_obj_add_bool(doc, item, "fallback", true)) &&
+                 (node->agent.share_history || yyjson_mut_obj_add_bool(doc, item, "history", false)) &&
+                 (node->agent.use_memory || yyjson_mut_obj_add_bool(doc, item, "memory", false));
+        } else if (ok && node->type->kind == ZIST_NODE_DECISION) {
+            ok = yyjson_mut_obj_add_str(doc, item, "mode", decision_mode_ids[node->decision.mode]) &&
+                 (!node->decision.pattern[0] || yyjson_mut_obj_add_str(doc, item, "pattern", node->decision.pattern)) &&
+                 (!node->decision.case_sensitive || yyjson_mut_obj_add_bool(doc, item, "case_sensitive", true));
+        } else if (ok && node->type->kind == ZIST_NODE_LOOP) {
+            ok = yyjson_mut_obj_add_int(doc, item, "max_iterations", node->loop.max_iterations);
         }
     }
     const Zist_WorkflowLink *link = workflow->links.data;
     for (size_t i = 0; ok && i < workflow->links.count; ++i, ++link) {
         yyjson_mut_val *item = yyjson_mut_arr_add_obj(doc, links);
         ok = item && yyjson_mut_obj_add_str(doc, item, "from", link->from) &&
+             (!link->output || yyjson_mut_obj_add_int(doc, item, "output", link->output)) &&
              yyjson_mut_obj_add_str(doc, item, "to", link->to) &&
              yyjson_mut_obj_add_int(doc, item, "input", link->input);
     }
@@ -297,7 +342,7 @@ bool zist_workflow_default(Zist_Workflow *workflow, Zist_AgentProvider provider)
                                                  zist_agent_provider_name(provider), NULL);
     if (!agent) return false;
     agent->agent.provider = provider;
-    return zist_workflow_rewire(workflow, chat_key, agent->key, ZIST_AGENT_PROMPT, NULL, 0);
+    return zist_workflow_rewire(workflow, chat_key, 0, agent->key, ZIST_AGENT_PROMPT, NULL, 0);
 }
 
 size_t zist_workflow_describe(const Zist_Workflow *workflow, char *out, size_t size)
@@ -370,6 +415,22 @@ bool zist_workflow_parse(Zist_Workflow *workflow, const char *json)
         if (node->source_path && scope && !strcmp(scope, "project")) node->scope = ZIST_SOURCE_PROJECT;
         uint64_t number;
         if (sscanf(key, "n%" SCNu64, &number) == 1 && number >= next_id) next_id = number + 1;
+        if (kind == ZIST_NODE_DECISION) {
+            size_t mode = lookup(decision_mode_ids, ZIST_DECISION_MODE_COUNT, yyjson_get_str(yyjson_obj_get(item, "mode")));
+            if (mode < ZIST_DECISION_MODE_COUNT) node->decision.mode = (Zist_DecisionMode)mode;
+            const char *pattern = yyjson_get_str(yyjson_obj_get(item, "pattern"));
+            if (pattern) snprintf(node->decision.pattern, sizeof(node->decision.pattern), "%s", pattern);
+            node->decision.case_sensitive = yyjson_is_true(yyjson_obj_get(item, "case_sensitive"));
+            continue;
+        }
+        if (kind == ZIST_NODE_LOOP) {
+            yyjson_val *limit = yyjson_obj_get(item, "max_iterations");
+            if (yyjson_is_int(limit)) {
+                int64_t value = yyjson_get_int(limit);
+                node->loop.max_iterations = value < 1 ? 1 : value > ZIST_LOOP_LIMIT ? ZIST_LOOP_LIMIT : (int)value;
+            }
+            continue;
+        }
         if (kind != ZIST_NODE_AGENT) continue;
         size_t provider = lookup(provider_ids, ZIST_PROVIDER_COUNT, yyjson_get_str(yyjson_obj_get(item, "provider")));
         size_t access = lookup(access_ids, ZIST_ACCESS_COUNT, yyjson_get_str(yyjson_obj_get(item, "access")));
@@ -378,15 +439,20 @@ bool zist_workflow_parse(Zist_Workflow *workflow, const char *json)
         const char *model = yyjson_get_str(yyjson_obj_get(item, "model"));
         if (model) snprintf(node->agent.model, sizeof(node->agent.model), "%s", model);
         node->agent.auto_approve = yyjson_is_true(yyjson_obj_get(item, "auto_approve"));
+        node->agent.fallback = yyjson_is_true(yyjson_obj_get(item, "fallback"));
+        node->agent.share_history = !yyjson_is_false(yyjson_obj_get(item, "history"));
+        node->agent.use_memory = !yyjson_is_false(yyjson_obj_get(item, "memory"));
     }
     workflow->next_id = next_id;
     yyjson_arr_foreach(links, index, count, item) {
         yyjson_val *input = yyjson_obj_get(item, "input");
+        yyjson_val *output = yyjson_obj_get(item, "output");
         const char *from = yyjson_get_str(yyjson_obj_get(item, "from"));
         const char *to = yyjson_get_str(yyjson_obj_get(item, "to"));
-        if (yyjson_is_int(input) && !zist_workflow_input(workflow, to, (int)yyjson_get_int(input))) {
-            zist_workflow_rewire(workflow, from, to, (int)yyjson_get_int(input), NULL, 0);
-        }
+        if (!yyjson_is_int(input) || (output && !yyjson_is_int(output))) continue;
+        int64_t pin = yyjson_get_int(input), port = output ? yyjson_get_int(output) : 0;
+        if (pin < 0 || pin >= ZIST_NODE_INPUT_LIMIT || port < 0 || port >= ZIST_NODE_OUTPUT_LIMIT) continue;
+        if (!zist_workflow_input(workflow, to, (int)pin)) zist_workflow_rewire(workflow, from, (int)port, to, (int)pin, NULL, 0);
     }
     yyjson_doc_free(doc);
     return true;

@@ -40,6 +40,9 @@ const Zist_FlowFile zist_implementation_files[] = {
      "## Final message\n"
      "Report in this shape: Summary, Files changed (one line each), Commands run with their results, Not done or uncertain. Be honest about anything you could not run.\n"
      "\n"
+     "## Revision rounds\n"
+     "When your prompt starts with `Revision round`, it carries the verifier's review of your last change, sent back to you by the flow's loop, followed by the original request and plan for reference. Fix every blocking finding, rerun the checks, and report what changed for each one.\n"
+     "\n"
      "## Follow-up messages\n"
      "When a message carries review findings, fix every blocking finding, rerun the checks, and report what changed for each one.\n"},
     {"instructions/verify.md",
@@ -58,7 +61,7 @@ const Zist_FlowFile zist_implementation_files[] = {
      "- A finding is blocking only when the request is not met, something is broken, or a real risk was introduced. Style preferences are notes.\n"
      "\n"
      "## Verdict\n"
-     "The first line of your reply must be exactly one of:\n"
+     "Your final message must begin with a line that is exactly one of the following, and no other line may begin with either:\n"
      "VERDICT: APPROVED\n"
      "VERDICT: CHANGES NEEDED\n"
      "\n"
@@ -69,7 +72,7 @@ const Zist_FlowFile zist_implementation_files[] = {
      "Your prompt holds the user's request, the plan, the implementer's report, and the verifier's reply.\n"
      "\n"
      "## Gate\n"
-     "The verifier's reply is the last part of your prompt. Read its first line. Continue only if it is exactly `VERDICT: APPROVED`. Otherwise run nothing that changes the repository. Reply \"Not published\", quote the blocking findings, and tell the user to send a follow-up message so the earlier stages can fix them.\n"
+     "The verifier's reply is the last part of your prompt. Find its line that begins with `VERDICT:`. Continue only if that line is exactly `VERDICT: APPROVED`. Otherwise run nothing that changes the repository. Reply \"Not published\", quote the blocking findings, and tell the user to send a follow-up message so the earlier stages can fix them.\n"
      "\n"
      "## When approved\n"
      "1. Follow the Git publish skill: inspect the repository, stage only the files this change touched, commit, and push the current branch.\n"
@@ -204,16 +207,19 @@ typedef struct {
 } PresetNode;
 
 typedef struct {
-    int from, to, input;
+    int from, output, to, input;
 } PresetLink;
 
 enum {
-    CHAT, PLAN_DOC, REQUIREMENTS, PLANNING, PLANNER_SKILLS, PLANNER, REQUEST_PLAN,
+    CHAT, PLAN_DOC, REQUIREMENTS, PLANNING, PLANNER_SKILLS, PLANNER, REQUEST_PLAN, REVISION_LOOP,
     IMPL_DOC, IMPL_SKILL, IMPLEMENTER, PLAN_RESULT,
-    VERIFY_DOC, VERIFY_SKILL, VERIFIER, VERDICT_ALL,
+    VERIFY_DOC, VERIFY_SKILL, VERIFIER, VERDICT_GATE, VERDICT_ALL,
     PUBLISH_DOC, PUBLISH_SKILL, PUBLISHER,
     NODE_COUNT
 };
+
+enum { REVISION_ROUNDS = 3 };
+static const char approved_verdict[] = "VERDICT: APPROVED";
 
 static const PresetNode nodes[NODE_COUNT] = {
     [CHAT] = {ZIST_NODE_CHAT, 40, 200, NULL, NULL, 0, 0},
@@ -223,6 +229,7 @@ static const PresetNode nodes[NODE_COUNT] = {
     [PLANNER_SKILLS] = {ZIST_NODE_CONCAT, 560, -250, "Planner skills", NULL, 0, 0},
     [PLANNER] = {ZIST_NODE_AGENT, 300, 200, "Planner", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_READ},
     [REQUEST_PLAN] = {ZIST_NODE_CONCAT, 560, 200, "Request + plan", NULL, 0, 0},
+    [REVISION_LOOP] = {ZIST_NODE_LOOP, 560, 400, "Revision rounds", NULL, 0, 0},
     [IMPL_DOC] = {ZIST_NODE_DOCUMENT, 820, 0, "Implement instructions", "instructions/implement.md", 0, 0},
     [IMPL_SKILL] = {ZIST_NODE_SKILL, 820, -170, "Implementation", "skills/implementation.md", 0, 0},
     [IMPLEMENTER] = {ZIST_NODE_AGENT, 820, 200, "Implementer", NULL, ZIST_PROVIDER_CLAUDE, ZIST_ACCESS_EDIT},
@@ -230,6 +237,7 @@ static const PresetNode nodes[NODE_COUNT] = {
     [VERIFY_DOC] = {ZIST_NODE_DOCUMENT, 1340, 0, "Verify instructions", "instructions/verify.md", 0, 0},
     [VERIFY_SKILL] = {ZIST_NODE_SKILL, 1340, -170, "Verification", "skills/verification.md", 0, 0},
     [VERIFIER] = {ZIST_NODE_AGENT, 1340, 200, "Verifier", NULL, ZIST_PROVIDER_CODEX, ZIST_ACCESS_ASK},
+    [VERDICT_GATE] = {ZIST_NODE_DECISION, 1600, 400, "Approved?", NULL, 0, 0},
     [VERDICT_ALL] = {ZIST_NODE_CONCAT, 1600, 200, "Work + verdict", NULL, 0, 0},
     [PUBLISH_DOC] = {ZIST_NODE_DOCUMENT, 1860, 0, "Publish instructions", "instructions/publish.md", 0, 0},
     [PUBLISH_SKILL] = {ZIST_NODE_SKILL, 1860, -170, "Git publish", "skills/git-publish.md", 0, 0},
@@ -237,26 +245,29 @@ static const PresetNode nodes[NODE_COUNT] = {
 };
 
 static const PresetLink links[] = {
-    {CHAT, PLANNER, ZIST_AGENT_PROMPT},
-    {PLAN_DOC, PLANNER, ZIST_AGENT_INSTRUCTIONS},
-    {REQUIREMENTS, PLANNER_SKILLS, 0},
-    {PLANNING, PLANNER_SKILLS, 1},
-    {PLANNER_SKILLS, PLANNER, ZIST_AGENT_SKILLS},
-    {CHAT, REQUEST_PLAN, 0},
-    {PLANNER, REQUEST_PLAN, 1},
-    {REQUEST_PLAN, IMPLEMENTER, ZIST_AGENT_PROMPT},
-    {IMPL_DOC, IMPLEMENTER, ZIST_AGENT_INSTRUCTIONS},
-    {IMPL_SKILL, IMPLEMENTER, ZIST_AGENT_SKILLS},
-    {REQUEST_PLAN, PLAN_RESULT, 0},
-    {IMPLEMENTER, PLAN_RESULT, 1},
-    {PLAN_RESULT, VERIFIER, ZIST_AGENT_PROMPT},
-    {VERIFY_DOC, VERIFIER, ZIST_AGENT_INSTRUCTIONS},
-    {VERIFY_SKILL, VERIFIER, ZIST_AGENT_SKILLS},
-    {PLAN_RESULT, VERDICT_ALL, 0},
-    {VERIFIER, VERDICT_ALL, 1},
-    {VERDICT_ALL, PUBLISHER, ZIST_AGENT_PROMPT},
-    {PUBLISH_DOC, PUBLISHER, ZIST_AGENT_INSTRUCTIONS},
-    {PUBLISH_SKILL, PUBLISHER, ZIST_AGENT_SKILLS},
+    {CHAT, 0, PLANNER, ZIST_AGENT_PROMPT},
+    {PLAN_DOC, 0, PLANNER, ZIST_AGENT_INSTRUCTIONS},
+    {REQUIREMENTS, 0, PLANNER_SKILLS, 0},
+    {PLANNING, 0, PLANNER_SKILLS, 1},
+    {PLANNER_SKILLS, 0, PLANNER, ZIST_AGENT_SKILLS},
+    {CHAT, 0, REQUEST_PLAN, 0},
+    {PLANNER, 0, REQUEST_PLAN, 1},
+    {REQUEST_PLAN, 0, REVISION_LOOP, ZIST_LOOP_START},
+    {REVISION_LOOP, 0, IMPLEMENTER, ZIST_AGENT_PROMPT},
+    {IMPL_DOC, 0, IMPLEMENTER, ZIST_AGENT_INSTRUCTIONS},
+    {IMPL_SKILL, 0, IMPLEMENTER, ZIST_AGENT_SKILLS},
+    {REQUEST_PLAN, 0, PLAN_RESULT, 0},
+    {IMPLEMENTER, 0, PLAN_RESULT, 1},
+    {PLAN_RESULT, 0, VERIFIER, ZIST_AGENT_PROMPT},
+    {VERIFY_DOC, 0, VERIFIER, ZIST_AGENT_INSTRUCTIONS},
+    {VERIFY_SKILL, 0, VERIFIER, ZIST_AGENT_SKILLS},
+    {VERIFIER, 0, VERDICT_GATE, ZIST_DECISION_VALUE},
+    {VERDICT_GATE, ZIST_DECISION_FAIL, REVISION_LOOP, ZIST_LOOP_FEEDBACK},
+    {PLAN_RESULT, 0, VERDICT_ALL, 0},
+    {VERDICT_GATE, ZIST_DECISION_PASS, VERDICT_ALL, 1},
+    {VERDICT_ALL, 0, PUBLISHER, ZIST_AGENT_PROMPT},
+    {PUBLISH_DOC, 0, PUBLISHER, ZIST_AGENT_INSTRUCTIONS},
+    {PUBLISH_SKILL, 0, PUBLISHER, ZIST_AGENT_SKILLS},
 };
 
 bool zist_implementation_workflow(Zist_Workflow *workflow)
@@ -270,11 +281,17 @@ bool zist_implementation_workflow(Zist_Workflow *workflow)
         if (spec->kind == ZIST_NODE_AGENT) {
             node->agent.provider = spec->provider;
             node->agent.access = spec->access;
+        } else if (spec->kind == ZIST_NODE_DECISION) {
+            node->decision.mode = ZIST_DECISION_STARTS_WITH;
+            snprintf(node->decision.pattern, sizeof(node->decision.pattern), "%s", approved_verdict);
+        } else if (spec->kind == ZIST_NODE_LOOP) {
+            node->loop.max_iterations = REVISION_ROUNDS;
         }
         snprintf(keys[i], sizeof(keys[i]), "%s", node->key);
     }
     for (size_t i = 0; i < sizeof(links) / sizeof(links[0]); ++i) {
-        if (!zist_workflow_rewire(workflow, keys[links[i].from], keys[links[i].to], links[i].input, NULL, 0)) return false;
+        const PresetLink *link = &links[i];
+        if (!zist_workflow_rewire(workflow, keys[link->from], link->output, keys[link->to], link->input, NULL, 0)) return false;
     }
     return true;
 }

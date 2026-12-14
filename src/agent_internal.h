@@ -31,6 +31,7 @@ struct Zist_Agent {
     char *session;
     char *model;
     bool read_only, ready, busy, streamed, cancelled;
+    bool limited;  /* The driver saw the provider refuse the active turn for a usage limit. */
 };
 
 extern const Zist_AgentDriver zist_codex_driver;

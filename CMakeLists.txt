@@ -104,6 +104,7 @@ add_executable(zist
     src/git_process.c
     src/git_view.c
     src/markdown.c
+    src/memory.c
     src/model_catalog.c
     src/document_editor.c
     "${editor_page}"
@@ -111,6 +112,10 @@ add_executable(zist
     src/project.c
     src/theme.c
     src/runner.c
+    src/runner_prompt.c
+    src/runner_store.c
+    src/sessions.c
+    src/session_page.c
     src/chat.c
     src/image_cache.c
     src/flow.c
@@ -166,4 +171,22 @@ if(ZIST_BUILD_TESTS)
     set_target_properties(zist_unsaved_tests PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
     target_include_directories(zist_unsaved_tests PRIVATE src)
     add_test(NAME zist_unsaved_tests COMMAND zist_unsaved_tests)
+
+    # Workflow, memory, and runner tests share the orchestration core; no agent CLI is started.
+    set(ZIST_CORE_SOURCES src/workflow.c src/flow_preset.c src/memory.c src/project.c src/agent.c src/agent_claude.c
+        src/agent_codex.c src/agent_discovery.c src/cli_process.c src/attachment.c src/runner.c src/runner_prompt.c
+        src/runner_store.c src/sessions.c)
+    foreach(test_name workflow_memory runner_context)
+        add_executable(zist_${test_name}_tests tests/test_${test_name}.c ${ZIST_CORE_SOURCES})
+        set_target_properties(zist_${test_name}_tests PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+        target_include_directories(zist_${test_name}_tests PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(zist_${test_name}_tests PRIVATE causality uv_a yyjson)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_compile_definitions(zist_${test_name}_tests PRIVATE _DEFAULT_SOURCE)
+        endif()
+        if(MSVC)
+            target_compile_options(zist_${test_name}_tests PRIVATE /utf-8)
+        endif()
+        add_test(NAME zist_${test_name}_tests COMMAND zist_${test_name}_tests)
+    endforeach()
 endif()
