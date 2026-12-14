@@ -133,6 +133,111 @@ static char *conversation_history(const Zist_Runner *runner, const Step *step, s
     return block.data;
 }
 
+enum { WORKFLOW_LABEL_LIMIT = 63 };
+_Static_assert(WORKFLOW_LABEL_LIMIT < ZIST_PATTERN_SIZE, "Workflow literal buffer must fit a node label.");
+
+/** Append graph metadata as a quoted string, escaping controls and workflow block delimiters. */
+static bool append_workflow_literal(RunnerText *out, const char *value, size_t length)
+{
+    static const char hex[] = "0123456789abcdef";
+    char quoted[6 * ZIST_PATTERN_SIZE + 3];
+    char *at = quoted;
+    *at++ = '"';
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char byte = (unsigned char)value[i];
+        if (byte < 0x20 || byte == 0x7f || byte == '<' || byte == '>' || byte == '&') {
+            memcpy(at, "\\u00", 4);
+            at += 4;
+            *at++ = hex[byte >> 4];
+            *at++ = hex[byte & 15];
+        } else {
+            if (byte == '"' || byte == '\\') *at++ = '\\';
+            *at++ = (char)byte;
+        }
+    }
+    *at++ = '"';
+    *at = '\0';
+    return runner_text_append(out, quoted);
+}
+
+/** Append a node's display label, shortening oversized imported titles on a UTF-8 boundary. */
+static bool append_workflow_label(RunnerText *out, const Step *node, const Zist_NodeType *type)
+{
+    const char *label = node->title && *node->title ? node->title : type->name;
+    size_t length = 0;
+    while (length < WORKFLOW_LABEL_LIMIT && label[length]) ++length;
+    bool shortened = label[length] != '\0';
+    while (length && ((unsigned char)label[length] & 0xc0) == 0x80) --length;
+    return append_workflow_literal(out, label, length) && (!shortened || runner_text_append(out, "…"));
+}
+
+/** Return the pattern and byte length used by the automatic Decision matcher. */
+static const char *decision_pattern(const Zist_DecisionConfig *decision, size_t *length)
+{
+    const char *pattern = decision->pattern + strspn(decision->pattern, " \t\r\n");
+    *length = strlen(pattern);
+    while (*length && isspace((unsigned char)pattern[*length - 1])) --*length;
+    return pattern;
+}
+
+/** Describe which outcome a direct Decision consumer takes for the agent's reply. */
+static bool append_workflow_rule(RunnerText *out, const Zist_DecisionConfig *decision)
+{
+    if (decision->mode == ZIST_DECISION_ASK) return runner_text_append(out, "A human chooses Pass or Fail.\n");
+    size_t length;
+    const char *pattern = decision_pattern(decision, &length);
+    const char *details = decision->mode == ZIST_DECISION_STARTS_WITH ?
+        ", ignoring leading Markdown markers and indentation" :
+        decision->mode == ZIST_DECISION_EQUALS ? ", ignoring surrounding whitespace" : "";
+    return runner_text_append(out, zist_decision_mode_name(decision->mode)) &&
+           runner_text_append(out, " ") && append_workflow_literal(out, pattern, length) &&
+           append_format(out, " (%s%s).", decision->case_sensitive ? "case-sensitive" : "case-insensitive", details) &&
+           runner_text_append(out, length ? "\n" : " An empty pattern cannot pass.\n");
+}
+
+/** Append immediate input wiring and the Decision rules applied directly to this step's reply. */
+static bool append_workflow_context(RunnerText *out, const Zist_Runner *runner, const Step *step)
+{
+    RunnerText context = {0};
+    const Zist_NodeType *agent = zist_node_type(ZIST_NODE_AGENT);
+    const Zist_NodeType *gate = zist_node_type(ZIST_NODE_DECISION);
+    bool ok = true;
+    for (size_t i = 0; ok && i < agent->input_count; ++i) {
+        StepInput link = step->inputs[i];
+        if (link.step >= runner->step_count) continue;
+        const Step *source = &runner->steps[link.step];
+        const Zist_NodeType *type = zist_node_type(source->kind);
+        if (link.port < 0 || (size_t)link.port >= type->output_count) continue;
+        ok = append_format(&context, "%s comes from %s ", agent->inputs[i], type->name) &&
+             append_workflow_label(&context, source, type) &&
+             append_format(&context, " (%s output).\n", type->outputs[link.port], NULL);
+    }
+    bool has_gates = false;
+    for (size_t i = 0; ok && i < runner->step_count; ++i) {
+        const Step *consumer = &runner->steps[i];
+        if (consumer->kind != ZIST_NODE_DECISION) continue;
+        StepInput link = consumer->inputs[ZIST_DECISION_VALUE];
+        if (link.step >= runner->step_count || &runner->steps[link.step] != step || link.port != 0) continue;
+        if (!has_gates) {
+            ok = (!context.length || runner_text_append(&context, "\n")) &&
+                 runner_text_append(&context, "Your final reply goes directly to the Decisions below. "
+                "An automatic Decision takes Pass only if its rule matches your reply. "
+                "Use a passing pattern only when your findings support that outcome.\n");
+            has_gates = true;
+        }
+        ok = ok && runner_text_append(&context, "Decision ") && append_workflow_label(&context, consumer, gate) &&
+             append_format(&context, " (%s input): ", gate->inputs[ZIST_DECISION_VALUE], NULL) &&
+             append_workflow_rule(&context, &consumer->decision);
+    }
+    if (ok && context.length) {
+        ok = runner_text_append(out, "<workflow_context>\nQuoted labels and patterns use JSON string escaping.\n") &&
+             runner_text_append(out, context.data) &&
+             runner_text_append(out, "</workflow_context>\n\n");
+    }
+    free(context.data);
+    return ok;
+}
+
 bool runner_compose_prompt(Zist_Runner *runner, Step *step, const char *prompt)
 {
     SessionLane *lane = &step->session->lanes[step->config.provider];
@@ -182,7 +287,7 @@ bool runner_compose_prompt(Zist_Runner *runner, Step *step, const char *prompt)
         ok = runner_text_append(&out, "<resumed>\nYour previous attempt at this prompt was stopped before it finished. "
                                 "Check what was already done, then finish the task.\n</resumed>\n\n");
     }
-    ok = ok && runner_text_append(&out, prompt);
+    ok = ok && append_workflow_context(&out, runner, step) && runner_text_append(&out, prompt);
     if (!ok) {
         free(out.data);
         return false;
@@ -219,9 +324,8 @@ static bool same_prefix(const char *a, const char *b, size_t length, bool case_s
 bool runner_decision_passes(const Zist_DecisionConfig *decision, const char *value)
 {
     if (!value) return false;
-    const char *pattern = decision->pattern + strspn(decision->pattern, " \t\r\n");
-    size_t pattern_length = strlen(pattern);
-    while (pattern_length && isspace((unsigned char)pattern[pattern_length - 1])) --pattern_length;
+    size_t pattern_length;
+    const char *pattern = decision_pattern(decision, &pattern_length);
     if (!pattern_length) return false;
     char *needle = runner_copy_prefix(pattern, pattern_length);
     if (!needle) return false;

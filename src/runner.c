@@ -653,11 +653,11 @@ static void concatenate(Zist_Runner *runner, Step *step)
 
 /**
  * Send a Decision's value down one branch.
+ * @param value The settled Decision input, or NULL if absent or empty.
  * @param note Optional reviewer note appended to the value.
  */
-static void decide_step(Zist_Runner *runner, Step *step, bool pass, const char *note)
+static void decide_step(Zist_Runner *runner, Step *step, const char *value, bool pass, const char *note)
 {
-    const char *value = runner_input_value(runner, step, ZIST_DECISION_VALUE);
     bool noted = note && *note;
     size_t size = (value ? strlen(value) : 0) + (noted ? strlen(note) + 32 : 0) + 1;
     free(step->value);
@@ -667,9 +667,17 @@ static void decide_step(Zist_Runner *runner, Step *step, bool pass, const char *
                  noted ? note : "");
     }
     step->branch = pass ? ZIST_DECISION_PASS : ZIST_DECISION_FAIL;
-    char rule[ZIST_PATTERN_SIZE + 64];
+    char rule[ZIST_PATTERN_SIZE + 128];
     if (step->decision.mode == ZIST_DECISION_ASK) snprintf(rule, sizeof(rule), "%s", noted ? note : "");
-    else snprintf(rule, sizeof(rule), "%s \"%s\"", zist_decision_mode_name(step->decision.mode), step->decision.pattern);
+    else {
+        const char *result = "";
+        if (!pass) {
+            bool empty = !value || !value[strspn(value, " \t\r\n\v\f")];
+            result = empty ? " The input was empty." : " The input did not match the rule.";
+        }
+        snprintf(rule, sizeof(rule), "%s \"%s\" (%s).%s", zist_decision_mode_name(step->decision.mode),
+                 step->decision.pattern, step->decision.case_sensitive ? "case-sensitive" : "case-insensitive", result);
+    }
     HistoryItem *item = runner_record(runner, HISTORY_DECISION, step, rule);
     if (item) {
         item->success = pass;
@@ -685,14 +693,13 @@ static void decide_step(Zist_Runner *runner, Step *step, bool pass, const char *
 /** Judge a Decision by its rule, or wait for the user when it asks. */
 static void run_decision(Zist_Runner *runner, Step *step)
 {
+    const char *value = runner_input_value(runner, step, ZIST_DECISION_VALUE);
     if (step->decision.mode != ZIST_DECISION_ASK) {
-        decide_step(runner, step, runner_decision_passes(&step->decision, runner_input_value(runner, step, ZIST_DECISION_VALUE)),
-                    NULL);
+        decide_step(runner, step, value, runner_decision_passes(&step->decision, value), NULL);
         return;
     }
     step->state = ZIST_STEP_WAITING;
     Zist_RunEvent event = step_event(ZIST_RUN_DECISION_REQUEST, step);
-    const char *value = runner_input_value(runner, step, ZIST_DECISION_VALUE);
     event.text = value ? value : "";
     runner_emit(runner, event);
     checkpoint(runner);
@@ -1254,7 +1261,7 @@ bool zist_runner_decide(Zist_Runner *runner, const char *node, bool pass, const 
 {
     Step *step = find_step(runner, node);
     if (!step || step->kind != ZIST_NODE_DECISION || step->state != ZIST_STEP_WAITING) return false;
-    decide_step(runner, step, pass, note);
+    decide_step(runner, step, runner_input_value(runner, step, ZIST_DECISION_VALUE), pass, note);
     checkpoint(runner);
     advance(runner);
     return true;

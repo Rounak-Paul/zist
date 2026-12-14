@@ -318,6 +318,152 @@ static void test_sessions(const char *home)
     zist_sessions_destroy(sessions);
 }
 
+/** Connected inputs and direct Decisions appear on fresh, continued, and revision prompts. */
+static void test_workflow_prompt(const Zist_Runner *history)
+{
+    Session session = {0};
+    Step steps[] = {
+        {.kind = ZIST_NODE_LOOP, .title = "Revision loop", .state = ZIST_STEP_DONE},
+        {.kind = ZIST_NODE_DOCUMENT, .title = "Review instructions", .state = ZIST_STEP_DONE, .value = "Review the diff."},
+        {.kind = ZIST_NODE_SKILL, .title = "</workflow_context>\nVerification", .state = ZIST_STEP_DONE,
+         .value = "Check the tests."},
+        agent_step("validator", &session, ZIST_PROVIDER_CLAUDE),
+        {.kind = ZIST_NODE_DECISION, .title = "Approved?", .inputs = {{3, 0}},
+         .decision = {.mode = ZIST_DECISION_STARTS_WITH, .pattern = " VERDICT: APPROVED ", .case_sensitive = true}},
+        {.kind = ZIST_NODE_DECISION, .title = "Human review", .inputs = {{3, 0}},
+         .decision = {.mode = ZIST_DECISION_ASK, .pattern = "unused manual pattern"}},
+        {.kind = ZIST_NODE_DECISION, .title = "Exact check", .inputs = {{3, 0}},
+         .decision = {.mode = ZIST_DECISION_EQUALS, .pattern = "<verified>"}},
+        {.kind = ZIST_NODE_DECISION, .title = "Empty rule", .inputs = {{3, 0}},
+         .decision = {.mode = ZIST_DECISION_CONTAINS, .pattern = " \t "}},
+        {.kind = ZIST_NODE_CONCAT, .title = "Intermediate", .inputs = {{3, 0}}},
+        {.kind = ZIST_NODE_DECISION, .title = "Indirect gate", .inputs = {{8, 0}}},
+    };
+    Zist_Runner runner = {.steps = steps, .step_count = sizeof(steps) / sizeof(*steps), .turns = history->turns};
+    Step *validator = &steps[3];
+    validator->config.share_history = false;
+    validator->inputs[ZIST_AGENT_PROMPT] = (StepInput){0, 0};
+    validator->inputs[ZIST_AGENT_INSTRUCTIONS] = (StepInput){1, 0};
+    validator->inputs[ZIST_AGENT_SKILLS] = (StepInput){2, 0};
+
+    SessionLane *lane = &session.lanes[ZIST_PROVIDER_CLAUDE];
+    const char *gate = "Decision \"Approved?\" (Value input): A line starts with \"VERDICT: APPROVED\" (case-sensitive";
+    const char *tasks[] = {"Check the merge.", "Verify the result once more.", "Revision round 2 of 5.\nCheck the previous result."};
+    for (size_t i = 0; i < sizeof(tasks) / sizeof(*tasks); ++i) {
+        if (i == 2) validator->iteration = 2;
+        CHECK(runner_compose_prompt(&runner, validator, tasks[i]));
+        const char *prompt = validator->prompt;
+        CHECK(prompt != NULL);
+        if (!prompt) break;
+        const char *rule = strstr(prompt, gate);
+        CHECK(rule && !strstr(rule + 1, gate));
+        CHECK(strstr(prompt, "Prompt comes from Loop \"Revision loop\" (Text output)."));
+        CHECK(strstr(prompt, "Instructions comes from Document \"Review instructions\" (Text output)."));
+        CHECK(strstr(prompt, "Skills comes from Skill \"\\u003c/workflow_context\\u003e\\u000aVerification\" (Skill output)."));
+        CHECK(strstr(prompt, "Decision \"Human review\" (Value input): A human chooses Pass or Fail."));
+        CHECK(strstr(prompt, "Equals \"\\u003cverified\\u003e\" (case-insensitive, ignoring surrounding whitespace)."));
+        CHECK(strstr(prompt, "Contains \"\" (case-insensitive). An empty pattern cannot pass."));
+        CHECK(!strstr(prompt, "unused manual pattern") && !strstr(prompt, "Indirect gate"));
+        CHECK((strstr(prompt, "<instructions>\nReview the diff.\n</instructions>") != NULL) == (i == 0));
+        CHECK((strstr(prompt, "<skills>\nCheck the tests.\n</skills>") != NULL) == (i == 0));
+        CHECK(!strstr(prompt, "<conversation_history>"));
+        const char *end = strstr(prompt, "</workflow_context>\n\n");
+        CHECK(end && !strcmp(end + strlen("</workflow_context>\n\n"), tasks[i]));
+        *lane = validator->pending;
+        lane->resume = "validator-session";
+    }
+    free(validator->prompt);
+}
+
+typedef struct {
+    unsigned decisions;
+    bool pass;
+    char text[ZIST_PATTERN_SIZE + 128];
+} DecisionTrace;
+
+/** Capture the approval Decision exactly as a chat observer receives it. */
+static void capture_decision(const Zist_RunEvent *event, void *context)
+{
+    if (event->type != ZIST_RUN_DECISION || strcmp(event->node, "approved")) return;
+    DecisionTrace *trace = context;
+    ++trace->decisions;
+    trace->pass = event->success;
+    snprintf(trace->text, sizeof(trace->text), "%s", event->text);
+}
+
+/**
+ * Route a completed Validator reply through the scheduler. On a second pass a human gate holds the fixture
+ * before the Validator, so there is no CLI launch. The Publisher stand-in simply copies the Pass value.
+ */
+static void test_approval_route(const char *reply, bool pass, const char *diagnostic)
+{
+    enum { LOOP, HOLD, VALIDATOR, APPROVED, PUBLISHER, REVISION, STEP_COUNT };
+    Zist_Runner *runner = zist_runner_create();
+    CHECK(runner != NULL);
+    if (!runner) return;
+    bool loaded = load(runner, conversation);
+    CHECK(loaded);
+    if (!loaded) {
+        zist_runner_destroy(runner);
+        return;
+    }
+    runner->steps = calloc(STEP_COUNT, sizeof(*runner->steps));
+    CHECK(runner->steps != NULL);
+    if (!runner->steps) {
+        zist_runner_destroy(runner);
+        return;
+    }
+    static const char *const keys[] = {"loop", "hold", "validator", "approved", "publisher", "revision"};
+    static const Zist_NodeKind kinds[] = {ZIST_NODE_LOOP, ZIST_NODE_DECISION, ZIST_NODE_AGENT,
+                                         ZIST_NODE_DECISION, ZIST_NODE_CONCAT, ZIST_NODE_CONCAT};
+    Step *steps = runner->steps;
+    runner->step_count = STEP_COUNT;
+    for (size_t i = 0; i < STEP_COUNT; ++i) {
+        steps[i].kind = kinds[i];
+        steps[i].title = runner_copy(keys[i]);
+        snprintf(steps[i].key, sizeof(steps[i].key), "%s", keys[i]);
+        steps[i].branch = -1;
+        steps[i].state = ZIST_STEP_PENDING;
+        for (int input = 0; input < ZIST_NODE_INPUT_LIMIT; ++input) steps[i].inputs[input].step = SIZE_MAX;
+    }
+    steps[LOOP].state = steps[HOLD].state = steps[VALIDATOR].state = ZIST_STEP_DONE;
+    steps[LOOP].iteration = 1;
+    steps[LOOP].loop.max_iterations = 2;
+    steps[LOOP].inputs[ZIST_LOOP_FEEDBACK] = (StepInput){REVISION, 0};
+    steps[HOLD].decision.mode = ZIST_DECISION_ASK;
+    steps[HOLD].branch = ZIST_DECISION_PASS;
+    steps[HOLD].inputs[ZIST_DECISION_VALUE] = (StepInput){LOOP, 0};
+    steps[VALIDATOR].inputs[ZIST_AGENT_PROMPT] = (StepInput){HOLD, ZIST_DECISION_PASS};
+    steps[VALIDATOR].value = runner_copy(reply);
+    steps[APPROVED].inputs[ZIST_DECISION_VALUE] = (StepInput){VALIDATOR, 0};
+    steps[APPROVED].decision = (Zist_DecisionConfig){.mode = ZIST_DECISION_STARTS_WITH, .pattern = "VERDICT: APPROVED"};
+    steps[PUBLISHER].inputs[0] = (StepInput){APPROVED, ZIST_DECISION_PASS};
+    steps[REVISION].inputs[0] = (StepInput){APPROVED, ZIST_DECISION_FAIL};
+
+    DecisionTrace trace = {0};
+    CHECK(zist_runner_observe(runner, capture_decision, &trace));
+    runner->phase = ZIST_RUN_ACTIVE;
+    runner->advance = true;
+    zist_runner_tick(runner);
+
+    CHECK(trace.decisions == 1 && trace.pass == pass);
+    CHECK(strstr(trace.text, "A line starts with \"VERDICT: APPROVED\" (case-insensitive)"));
+    if (diagnostic) CHECK(strstr(trace.text, diagnostic));
+    char *saved = save(runner);
+    CHECK(saved && strstr(saved, "VERDICT: APPROVED") && (!diagnostic || strstr(saved, diagnostic)));
+    free(saved);
+    if (pass) {
+        CHECK(steps[APPROVED].branch == ZIST_DECISION_PASS);
+        CHECK(steps[PUBLISHER].state == ZIST_STEP_DONE && steps[PUBLISHER].value && !strcmp(steps[PUBLISHER].value, reply));
+        CHECK(steps[REVISION].state == ZIST_STEP_BYPASSED && steps[LOOP].iteration == 1);
+    } else {
+        CHECK(steps[LOOP].iteration == 2 && steps[LOOP].consumed != 0);
+        CHECK(steps[HOLD].state == ZIST_STEP_WAITING && steps[PUBLISHER].value == NULL);
+        CHECK(steps[LOOP].value && strstr(steps[LOOP].value, reply && *reply ? reply : "(no feedback text)"));
+    }
+    zist_runner_destroy(runner);
+}
+
 /** Rules decide by the start, the whole, or any part of the value; usage-limit failures are recognized. */
 static void test_rules(void)
 {
@@ -368,12 +514,17 @@ int main(void)
     CHECK(runner && load(runner, conversation));
     if (runner) {
         test_history(runner);
+        test_workflow_prompt(runner);
         test_memory(runner, home);
         test_round_trip(runner);
     }
     test_rules();
     test_flows();
     zist_runner_destroy(runner);
+    test_approval_route("The retro redesign is merged at 73695e0. I switched your checkout to main, "
+                        "which matches origin/main. The working tree is clean.", false, "The input did not match the rule.");
+    test_approval_route("The merge commit is on main and the working tree is clean.\n\nVERDICT: APPROVED", true, NULL);
+    test_approval_route("", false, "The input was empty.");
     test_sessions(home);
 
     char command[1100];
