@@ -10,16 +10,16 @@
 
 const char zist_memory_page_css[] =
     ".zist-mp-row { width: 100%; min-height: 52px; padding: 8px 10px 8px 14px; gap: 12px; align-items: center;"
-        " border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); }"
+        " border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); background: var(--zist-bg); }"
     ".zist-mp-row.first { border-top-width: 0px; }"
     ".zist-mp-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 3px; }"
     ".zist-mp-fact { width: 100%; min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 13px; }"
     ".zist-mp-meta { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-muted); font-size: 11px; }"
-    ".zist-mp-actions { flex-shrink: 0; gap: 2px; align-items: center; }"
-    ".zist-mp-empty { width: 100%; padding: 14px; color: var(--zist-muted); font-size: 12px; }"
+    ".zist-mp-actions { flex-shrink: 0; gap: 5px; align-items: center; }"
+    ".zist-mp-empty { width: 100%; padding: 14px; background: var(--zist-bg); color: var(--zist-muted); font-size: 12px; }"
     ".zist-mp-add { width: 100%; padding: 10px 10px 10px 14px; gap: 8px; align-items: center; border-width: 0px;"
-        " border-top-width: 1px; border-top-color: var(--zist-line); }"
+        " border-top-width: 1px; border-top-color: var(--zist-ink); background: var(--zist-title); }"
     ".zist-mp-input { flex-grow: 1; flex-basis: 0px; min-width: 0px; }";
 
 enum { ADD_LIMIT = 1000 };

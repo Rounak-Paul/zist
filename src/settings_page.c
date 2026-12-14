@@ -11,37 +11,47 @@
 
 const char zist_settings_page_css[] =
     ".zist-set { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-bg); }"
-    ".zist-set-nav { width: 196px; height: 100%; flex-shrink: 0; padding: 14px 0px; gap: 2px; background: var(--zist-surface); border-width: 0px; border-right-width: 1px; border-right-color: var(--zist-line); }"
-    ".zist-set-nav-title { padding: 0px 16px 8px 16px; color: var(--zist-faint); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
-    ".zist-set-nav-item { width: 100%; height: 30px; padding: 0px 16px; gap: 10px; align-items: center; justify-content: start; border-width: 0px; border-left-width: 2px; border-left-color: transparent; border-radius: 0px; background: transparent; color: var(--zist-dim); font-size: 13px; }"
+    ".zist-set-nav { width: 132px; height: 100%; flex-shrink: 0; padding: 0px 0px 6px; gap: 4px; overflow-y: auto; background: var(--zist-surface); border-width: 0px; border-right-width: 2px; border-right-color: var(--zist-ink); }"
+    ".zist-set-nav-title { width: 100%; padding: 8px 12px; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); color: var(--zist-ink); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-set-nav-item { width: 100%; height: 30px; padding: 0px 12px; gap: 10px; align-items: center; justify-content: start; border-width: 0px; border-left-width: 3px; border-left-color: transparent; border-bottom-width: 1px; border-bottom-color: var(--zist-ink); border-radius: 0px; background: var(--zist-raised); color: var(--zist-dim); font-size: 13px; }"
     ".zist-set-nav-item:hover { background: var(--zist-hover); color: var(--zist-text); }"
-    ".zist-set-nav-item.active { background: var(--zist-selected); border-left-color: var(--zist-accent); color: var(--zist-accent); }"
-    ".zist-set-scroll { height: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px; padding: 28px 32px 56px 32px; align-items: center; overflow-y: auto; overflow-x: hidden; }"
+    ".zist-set-nav-item.active { background: var(--zist-selected); border-left-color: var(--zist-select-ink); color: var(--zist-select-ink); }"
+    ".zist-set-scroll { height: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px; padding: 22px 16px 36px; align-items: center; overflow-y: auto; overflow-x: hidden; }"
     ".zist-set-column { width: 100%; max-width: 720px; gap: 18px; flex-shrink: 0; }"
     ".zist-set-heading { color: var(--zist-text); font-size: 20px; font-weight: bold; }"
     ".zist-set-lead { color: var(--zist-muted); font-size: 12px; }"
-    ".zist-set-title { padding-top: 6px; color: var(--zist-faint); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
-    ".zist-set-group { width: 100%; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
-    ".zist-set-row { width: 100%; height: 54px; padding: 0px 14px; gap: 16px; align-items: center; border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); }"
+    ".zist-set-title { padding-top: 6px; color: var(--zist-muted); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-set-group { width: 100%; border-radius: 0px; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-raised); shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
+    ".zist-set-row { width: 100%; height: 54px; padding: 0px 10px; gap: 8px; align-items: center; border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); }"
     ".zist-set-row.first { border-top-width: 0px; }"
     ".zist-set-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 2px; }"
-    ".zist-set-label { color: var(--zist-text); font-size: 13px; }"
+    ".zist-set-label { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 13px; }"
     ".zist-set-hint { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
-    ".zist-set-control { flex-shrink: 0; gap: 10px; align-items: center; }"
-    ".zist-set-slider { width: 140px; }"
-    ".zist-set-value { width: 58px; flex-shrink: 0; color: var(--zist-dim); font-size: 12px; text-align: right; }"
+    ".zist-set-control { flex-shrink: 0; gap: 6px; align-items: center; }"
+    ".zist-set-value { width: 50px; flex-shrink: 0; color: var(--zist-dim); font-size: 12px; text-align: right; }"
     ".zist-set-switch { width: 34px; height: 18px; flex-shrink: 0; }"
-    ".zist-set-seg { width: 250px; height: 26px; padding: 2px; gap: 2px; align-items: center; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); }"
-    ".zist-set-seg-btn { height: 20px; flex-grow: 1; flex-basis: 0px; min-width: 0px; padding: 0px 6px; border-width: 0px; border-radius: 2px; background: transparent; color: var(--zist-muted); font-size: 12px; }"
-    ".zist-set-seg-btn:hover { color: var(--zist-text); }"
-    ".zist-set-seg-btn.active { background: var(--zist-selected); color: var(--zist-accent); }"
-    ".zist-set-warn { width: 100%; padding: 8px 12px; gap: 8px; align-items: start; border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
+    ".zist-set-reasoning { width: 100%; padding: 10px; gap: 4px; }"
+    ".zist-set-reasoning .zist-set-hint { white-space: normal; }"
+    ".zist-set-seg { width: 100%; padding: 2px; gap: 2px; align-items: center; flex-wrap: wrap;"
+        " border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink);"
+        " border-left-color: var(--zist-ink); background: var(--zist-field); }"
+    ".zist-set-seg-btn { height: 20px; flex-shrink: 0; padding: 0px 5px; border-width: 1px; border-color: transparent; border-radius: 2px; background: transparent; color: var(--zist-muted); font-size: 11px; }"
+    ".zist-set-seg-btn:hover { background: var(--zist-raised); color: var(--zist-text); }"
+    ".zist-set-seg-btn.active { border-color: var(--zist-select-ink); background: var(--zist-selected); color: var(--zist-select-ink); }"
+    ".zist-set-warn { width: 100%; padding: 8px 12px; gap: 8px; align-items: start; border-width: 1px; border-color: var(--zist-ink); border-left-width: 3px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
     ".zist-set-warn-icon { flex-shrink: 0; color: var(--zist-warn); font-size: 13px; }"
     ".zist-set-warn-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
-    ".zist-set-preview { width: 100%; padding: 16px 18px; align-items: center; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); }"
+    ".zist-set-preview { width: 100%; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-bg); shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
     ".zist-preview-box { width: 100%; }"
     ".zist-set-actions { width: 100%; gap: 6px; align-items: center; }"
-    ".zist-set-agents { width: 100%; gap: 12px; }";
+    ".zist-set-agents { width: 100%; gap: 12px; }"
+    ".zist-set-nav-item.active:hover, .zist-set-seg-btn.active:hover { background: var(--zist-title-hover); }"
+    ".zist-set-nav-item.active:active, .zist-set-seg-btn.active:active,"
+        " .zist-set-nav-item:active, .zist-set-seg-btn:active { background: var(--zist-pressed); }"
+    ".zist-set-nav-item:focus, .zist-set-seg-btn:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
+    ".zist-set-preview-title { width: 100%; padding: 6px 12px; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink);"
+        " color: var(--zist-ink); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-set-preview-body { width: 100%; padding: 14px 16px; align-items: center; }";
 
 typedef enum { SECTION_APPEARANCE, SECTION_CHAT, SECTION_AGENTS, SECTION_PERMISSIONS, SECTION_COUNT } Section;
 typedef enum { UNIT_PIXELS, UNIT_MULTIPLE } Unit;
@@ -206,8 +216,8 @@ static void draw_slider(Zist_SettingsPage *page, const char *label, const char *
     SliderRow *row = &page->sliders[page->slider_count++];
     *row = (SliderRow){.page = page, .value = value, .range = range, .unit = unit};
     begin_row(label, hint, first);
-    ca_slider(&(Ca_SliderDesc){.min = (float)range.min, .max = (float)range.max, .value = (float)*value,
-                               .style = "zist-set-slider", .on_change = slider_changed, .change_data = row});
+    ca_slider(&(Ca_SliderDesc){.min = (float)range.min, .max = (float)range.max, .value = (float)*value, .width = 96,
+                               .on_change = slider_changed, .change_data = row});
     char text[32];
     format_value(unit, *value, text, sizeof(text));
     row->label = ca_text(&(Ca_TextDesc){.text = text, .style = "zist-set-value"});
@@ -244,10 +254,12 @@ static const char preview_markdown[] =
 static void draw_preview(Zist_SettingsPage *page)
 {
     zist_markdown_clear(&page->preview);
-    ca_text(&(Ca_TextDesc){.text = "PREVIEW", .style = "zist-set-title"});
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-set-preview zist-preview"});
+    ca_text(&(Ca_TextDesc){.text = "PREVIEW", .style = "zist-set-preview-title"});
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-set-preview-body"});
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-preview-box"});
     zist_markdown_draw(&page->preview, preview_markdown);
+    ca_div_end();
     ca_div_end();
     ca_div_end();
 }
@@ -287,7 +299,9 @@ static void draw_chat(Zist_SettingsPage *page)
     Zist_Settings *s = page->settings;
     draw_heading("Chat", "What the transcript shows while an agent works.");
     begin_group("AGENT ACTIVITY");
-    begin_row("Reasoning", "How an agent's thinking appears.", true);
+    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-set-reasoning"});
+    ca_text(&(Ca_TextDesc){.text = "Reasoning", .style = "zist-set-label"});
+    ca_text(&(Ca_TextDesc){.text = "How an agent's thinking appears.", .wrap = true, .style = "zist-set-hint"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-set-seg"});
     for (int i = 0; i < ZIST_THINKING_COUNT; ++i) {
         page->thinking[i] = (Choice){.page = page, .value = i};
@@ -297,7 +311,7 @@ static void draw_chat(Zist_SettingsPage *page)
         ca_btn_end();
     }
     ca_div_end();
-    end_row();
+    ca_div_end();
     draw_toggle(page, "Expand tool calls", "Show every command, file, and output without a click.", &s->tools_expanded, false);
     draw_toggle(page, "Token usage", "Show each agent's input and output tokens in its header.", &s->show_usage, false);
     ca_div_end();

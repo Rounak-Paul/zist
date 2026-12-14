@@ -12,33 +12,33 @@
 #include <time.h>
 
 const char zist_agent_panel_css[] =
-    ".zist-agent { width: 100%; flex-shrink: 0; border-radius: 4px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
-    ".zist-agent-head { width: 100%; padding: 12px 14px; gap: 10px; align-items: center; }"
-    ".zist-agent-avatar { width: 26px; height: 26px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 3px; background: var(--zist-claude-soft); }"
+    ".zist-agent { width: 100%; flex-shrink: 0; border-radius: 0px; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-raised); shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
+    ".zist-agent-head { width: 100%; padding: 12px 14px; gap: 10px; align-items: center; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
+    ".zist-agent-avatar { width: 26px; height: 26px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 2px; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-claude-soft); }"
     ".zist-agent-avatar.codex { background: var(--zist-codex-soft); }"
     ".zist-agent-avatar-icon { color: var(--zist-claude); font-size: 14px; }"
     ".zist-agent-avatar-icon.codex { color: var(--zist-codex); }"
     ".zist-agent-titles { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 2px; }"
     ".zist-agent-name { color: var(--zist-text); font-size: 14px; font-weight: bold; }"
-    ".zist-agent-path { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-faint); font-size: 11px; }"
-    ".zist-agent-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 2px; font-size: 11px; background: var(--zist-raised); color: var(--zist-muted); }"
+    ".zist-agent-path { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
+    ".zist-agent-pill { flex-shrink: 0; padding: 1px 7px; border-radius: 2px; border-width: 1px; border-color: var(--zist-ink); font-size: 11px; background: var(--zist-raised); color: var(--zist-muted); }"
     ".zist-agent-pill.ready { background: var(--zist-accent-soft); color: var(--zist-accent); }"
     ".zist-agent-pill.bad { background: var(--zist-danger-soft); color: var(--zist-danger); }"
-    ".zist-agent-body { width: 100%; padding: 0px 14px 12px 14px; gap: 10px; }"
+    ".zist-agent-body { width: 100%; padding: 10px 14px 12px; gap: 10px; }"
     ".zist-agent-fact { width: 100%; gap: 10px; align-items: start; }"
-    ".zist-agent-fact-label { width: 70px; flex-shrink: 0; color: var(--zist-faint); font-size: 10px; letter-spacing: 1px; }"
+    ".zist-agent-fact-label { width: 70px; flex-shrink: 0; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
     ".zist-agent-fact-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
-    ".zist-agent-meters { width: 100%; padding: 10px 12px; gap: 10px; border-radius: 3px; background: var(--zist-bg); }"
+    ".zist-agent-meters { width: 100%; padding: 10px 12px; gap: 10px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); }"
     ".zist-agent-meter { width: 100%; gap: 5px; }"
     ".zist-agent-meter-head { width: 100%; gap: 8px; align-items: center; }"
     ".zist-agent-meter-name { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; }"
     ".zist-agent-meter-used { flex-shrink: 0; color: var(--zist-dim); font-size: 12px; }"
-    ".zist-agent-meter-bar { width: 100%; height: 5px; }"
-    ".zist-agent-meter-reset { color: var(--zist-faint); font-size: 11px; }"
+    ".zist-agent-meter-bar { width: 100%; height: 6px; background: var(--zist-surface); }"
+    ".zist-agent-meter-reset { color: var(--zist-muted); font-size: 11px; }"
     ".zist-agent-actions { width: 100%; gap: 6px; flex-wrap: wrap; align-items: center; }"
     ".zist-agent-status { flex-grow: 1; min-width: 0px; flex-shrink: 1; padding-left: 6px; color: var(--zist-muted); font-size: 11px; }"
-    ".zist-agent-report { width: 100%; padding: 8px 10px; border-radius: 3px; background: var(--zist-bg); color: var(--zist-dim); font-size: 12px; }"
-    ".zist-agent-missing { width: 100%; padding: 0px 14px 14px 14px; color: var(--zist-muted); font-size: 12px; }";
+    ".zist-agent-report { width: 100%; padding: 8px 10px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); color: var(--zist-dim); font-size: 12px; }"
+    ".zist-agent-missing { width: 100%; padding: 10px 14px 14px; color: var(--zist-muted); font-size: 12px; }";
 
 typedef struct QuotaRow {
     struct QuotaRow *next;
@@ -419,7 +419,7 @@ static void draw_meter(const QuotaRow *row)
         snprintf(reset, sizeof(reset), "Resets %s · %s", date, until);
     }
     float fraction = isfinite(row->used) ? (float)fmin(fmax(row->used / 100.0, 0.0), 1.0) : 0.0f;
-    uint32_t color = row->used >= 90.0 ? 0xE0858EFF : row->used >= 70.0 ? 0xE6C27DFF : 0x8FD8B5FF;
+    uint32_t color = row->used >= 90.0 ? 0xB03A48FF : row->used >= 70.0 ? 0x8A5D00FF : 0x2F7356FF;
     ca_reconcile_key(row->id);
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-agent-meter"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-agent-meter-head"});

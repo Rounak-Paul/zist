@@ -14,27 +14,30 @@ const char zist_markdown_css[] =
     ".zist-md-text.bold { font-weight: bold; }"
     ".zist-md-text.italic { font-style: italic; }"
     ".zist-md-text.strike { text-decoration: line-through; }"
-    ".zist-md-text.code { color: #efd49c; background: var(--zist-raised); }"
-    ".zist-md-text.link { color: var(--zist-accent); }"
+    ".zist-md-text.code { color: var(--zist-warn); background: var(--zist-raised); }"
+    ".zist-md-text.link { color: var(--zist-select-ink); text-decoration: underline; }"
     ".zist-md-text.title1 { font-size: 22px; }"
     ".zist-md-text.title2 { font-size: 18px; }"
     ".zist-md-text.title3 { font-size: 16px; }"
     ".zist-md-text.title4 { font-size: 14px; }"
     ".zist-md-text.column-title { color: var(--zist-text); }"
     ".zist-md-stack { width: 100%; gap: 12px; }"
-    ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; border-radius: 6px; background: var(--zist-surface); }"
+    ".zist-md-quote { width: 100%; padding: 7px 12px; gap: 8px; border-left-width: 3px; border-left-color: var(--zist-select-ink); background: var(--zist-title-hover); }"
     ".zist-md-list { width: 100%; padding-left: 4px; gap: 6px; }"
     ".zist-md-item { width: 100%; gap: 10px; }"
-    ".zist-md-code { width: 100%; padding: 10px 12px; border-radius: 3px; border-width: 1px; border-color: var(--zist-line); background: var(--zist-surface); }"
-    ".zist-md-code-text { width: 100%; font-size: 12px; color: #d8dfb9; }"
+    ".zist-md-code { width: 100%; padding: 10px 12px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); }"
+    ".zist-md-code-text { width: 100%; font-size: 12px; color: var(--zist-dim); }"
     ".zist-md-rule { width: 100%; height: 1px; background: var(--zist-edge); }"
-    ".zist-md-table { width: 100%; border-radius: 6px; background: var(--zist-surface); }"
-    ".zist-md-row { width: 100%; border-bottom: 1px solid #1f292c; }"
+    ".zist-md-table { width: 100%; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-field); }"
+    ".zist-md-row { width: 100%; border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
     ".zist-md-cell { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-wrap: wrap;"
         " padding: 6px 9px; }"
-    ".zist-md-link { min-width: 0px; flex-shrink: 1; color: var(--zist-accent); background: transparent; padding: 0px;"
-        " border-width: 0px; border-radius: 0px; font-size: 14px; }"
-    ".zist-md-link:hover { color: #c9f2dd; background: var(--zist-accent-soft); }";
+    ".zist-md-link { min-width: 0px; flex-shrink: 1; color: var(--zist-select-ink); background: transparent; padding: 0px;"
+        " border-width: 0px; border-radius: 0px; font-size: 14px; text-decoration: underline; }"
+    ".zist-md-link:hover { color: var(--zist-select-ink); background: var(--zist-selected); }"
+    ".zist-md-cell.heading { background: var(--zist-title); }"
+    ".zist-md-link:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
+    ".zist-md-link:active { background: var(--zist-pressed); }";
 
 struct Zist_MarkdownLink {
     Zist_MarkdownLink *next;
@@ -289,7 +292,7 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
     case MD_BLOCK_CODE: style = "zist-md-code"; draw->in_code = true; break;
     case MD_BLOCK_TABLE: style = "zist-md-table"; break;
     case MD_BLOCK_TR: style = "zist-md-row"; direction = CA_HORIZONTAL; break;
-    case MD_BLOCK_TH: draw->column_title = true; /* fall through */
+    case MD_BLOCK_TH: draw->column_title = true; style = "zist-md-cell heading"; direction = CA_HORIZONTAL; break;
     case MD_BLOCK_TD: style = "zist-md-cell"; direction = CA_HORIZONTAL; break;
     case MD_BLOCK_HR:
         ca_div_begin(&(Ca_DivDesc){.style = "zist-md-rule"});

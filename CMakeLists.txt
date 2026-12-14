@@ -18,6 +18,7 @@ set(BUILD_TESTING OFF)
 set(LIBUV_BUILD_SHARED OFF)
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 add_subdirectory(vendors/causality EXCLUDE_FROM_ALL)
+include(cmake/causality-button-press.cmake)
 
 # The pinned Causality GTK backend leaves its GtkPlug unmapped and allocated at
 # 1x1 pixels. Build a patched copy so the embedded page paints on Linux.

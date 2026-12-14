@@ -10,21 +10,25 @@
 
 const char zist_session_panel_css[] =
     ".zist-sess-row { width: 100%; height: 44px; flex-shrink: 0; gap: 2px; padding: 0px 6px 0px 0px; align-items: center;"
-        " border-width: 0px; border-left-width: 2px; border-left-color: transparent; transition: background-color 100ms ease; }"
+        " border-width: 0px; border-left-width: 3px; border-left-color: transparent; border-bottom-width: 1px; border-bottom-color: var(--zist-line); background: var(--zist-bg); transition: background-color 100ms ease; }"
     ".zist-sess-row:hover { background: var(--zist-hover); }"
-    ".zist-sess-row.active { background: var(--zist-selected); border-left-color: var(--zist-accent); }"
+    ".zist-sess-row.active { background: var(--zist-selected); border-left-color: var(--zist-select-ink); }"
     ".zist-sess-open { height: 44px; flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; padding: 0px 4px 0px 10px;"
         " gap: 2px; align-items: start; justify-content: center; border-width: 0px; border-radius: 0px; background: transparent; }"
     ".zist-sess-line { width: 100%; min-width: 0px; gap: 6px; align-items: center; }"
     ".zist-sess-title { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-dim); font-size: 12px; }"
-    ".zist-sess-row.active .zist-sess-title { color: var(--zist-text); font-weight: bold; }"
+    ".zist-sess-row.active .zist-sess-title { color: var(--zist-select-ink); font-weight: bold; }"
     ".zist-sess-meta { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
-        " color: var(--zist-faint); font-size: 11px; }"
+        " color: var(--zist-muted); font-size: 11px; }"
     ".zist-sess-chip { flex-shrink: 0; padding: 0px 5px; border-radius: 2px; font-size: 9px; }"
     ".zist-sess-chip.paused { background: var(--zist-warn-soft); color: var(--zist-warn); }"
     ".zist-sess-chip.failed { background: var(--zist-danger-soft); color: var(--zist-danger); }"
-    ".zist-sess-pane { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; overflow: hidden; }";
+    ".zist-sess-pane { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; overflow: hidden; background: var(--zist-bg); }"
+    ".zist-sess-open:active { background: var(--zist-pressed); }"
+    ".zist-sess-open:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
+    ".zist-sess-state { width: 100%; padding: 10px 12px; background: var(--zist-raised);"
+        " border-bottom-width: 1px; border-bottom-color: var(--zist-line); color: var(--zist-muted); font-size: 12px; }";
 
 typedef enum { ACTION_OPEN, ACTION_RENAME, ACTION_DELETE } ActionKind;
 
@@ -185,14 +189,14 @@ static void build_list(Ca_Div *div, void *context)
     size_t count;
     const Zist_SessionInfo *list = zist_sessions_list(panel->sessions, &count);
     ca_dyn_array_clear(&panel->actions);
-    if (panel->status) ca_text(&(Ca_TextDesc){.text = panel->status, .wrap = true, .style = "zist-nav-hint"});
+    if (panel->status) ca_text(&(Ca_TextDesc){.text = panel->status, .wrap = true, .style = "zist-sess-state"});
     if (!ca_dyn_array_reserve(&panel->actions, count * 3)) {
-        ca_text(&(Ca_TextDesc){.text = "Out of memory.", .style = "zist-nav-hint"});
+        ca_text(&(Ca_TextDesc){.text = "Out of memory.", .style = "zist-sess-state"});
         return;
     }
     if (!count) {
         ca_text(&(Ca_TextDesc){.text = "No conversations on this project yet. Send a message to start one.",
-                               .wrap = true, .style = "zist-nav-hint"});
+                               .wrap = true, .style = "zist-sess-state"});
         return;
     }
     const char *active = zist_sessions_active(panel->sessions);
@@ -202,7 +206,7 @@ static void build_list(Ca_Div *div, void *context)
         draw_row(panel, &list[i], active && !strcmp(active, list[i].id));
         ++shown;
     }
-    if (!shown) ca_text(&(Ca_TextDesc){.text = "No conversation matches the search.", .style = "zist-nav-hint"});
+    if (!shown) ca_text(&(Ca_TextDesc){.text = "No conversation matches the search.", .wrap = true, .style = "zist-sess-state"});
 }
 
 /** Store the search text and filter the list without rebuilding the search field. */

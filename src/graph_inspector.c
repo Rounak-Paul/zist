@@ -7,62 +7,78 @@
 #include <string.h>
 
 const char zist_graph_inspector_css[] =
-    ".zist-insp { width: 272px; height: 100%; flex-shrink: 0; overflow: hidden;"
-        " background: var(--zist-surface); border-left-width: 1px; border-left-color: var(--zist-line); }"
+    ".zist-insp { width: 80%; max-width: 272px; height: 100%; flex-shrink: 0; overflow: hidden;"
+        " background: var(--zist-raised); border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-ink); }"
     ".zist-insp-scroll { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow-y: auto;"
         " overflow-x: hidden; }"
     ".zist-insp-part { width: 100%; flex-shrink: 0; }"
-    ".zist-insp-head { width: 100%; padding: 12px; gap: 10px; align-items: center; flex-shrink: 0;"
-        " border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
+    /* The head is the panel's title strip; the glyph tile carries the node type's pastel header colour. */
+    ".zist-insp-head { width: 100%; padding: 10px 12px; gap: 10px; align-items: center; flex-shrink: 0;"
+        " background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
     ".zist-insp-glyph { width: 28px; height: 28px; flex-shrink: 0; justify-content: center; align-items: center;"
-        " border-radius: 3px; }"
+        " border-width: 1px; border-color: var(--zist-ink); border-radius: 2px;"
+        " shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
     ".zist-insp-glyph-icon { color: var(--zist-text); font-size: 14px; }"
     ".zist-insp-titles { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 2px; }"
     ".zist-insp-title { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-text); font-size: 13px; font-weight: bold; }"
     ".zist-insp-subtitle { width: 100%; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
-        " color: var(--zist-faint); font-size: 10px; letter-spacing: 1px; }"
+        " color: var(--zist-dim); font-size: 10px; letter-spacing: 1px; }"
     ".zist-insp-section { width: 100%; padding: 12px 12px 4px 12px; gap: 8px; flex-shrink: 0; }"
-    ".zist-insp-section-title { color: var(--zist-faint); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    /* Section titles are small embossed labels with an ink underline. */
+    ".zist-insp-section-title { width: 100%; padding-bottom: 3px; color: var(--zist-text); font-size: 10px; font-weight: bold;"
+        " letter-spacing: 1px; border-width: 0px; border-bottom-width: 1px; border-bottom-color: var(--zist-ink); }"
     ".zist-insp-field { width: 100%; gap: 4px; }"
-    ".zist-insp-label { color: var(--zist-muted); font-size: 11px; }"
+    ".zist-insp-label { color: var(--zist-dim); font-size: 11px; font-weight: bold; }"
     ".zist-insp-text { width: 100%; color: var(--zist-dim); font-size: 12px; }"
     ".zist-insp-note { width: 100%; color: var(--zist-muted); font-size: 11px; }"
-    ".zist-insp-seg { width: 100%; height: 26px; padding: 2px; gap: 2px; align-items: center; border-radius: 3px;"
-        " border-width: 1px; border-color: var(--zist-line); background: var(--zist-bg); }"
-    ".zist-insp-seg-btn { height: 20px; flex-grow: 1; flex-basis: 0px; min-width: 0px; padding: 0px 6px;"
-        " border-width: 0px; border-radius: 2px; background: transparent; color: var(--zist-muted); font-size: 12px;"
-        " transition: background-color 120ms ease, color 120ms ease; }"
-    ".zist-insp-seg-btn:hover { color: var(--zist-text); }"
-    ".zist-insp-seg-btn.active { background: var(--zist-selected); color: var(--zist-accent); }"
+    /* Segmented control: an inset well whose active segment is a raised, pale blue key. */
+    ".zist-insp-seg { width: 100%; height: 28px; padding: 2px; gap: 2px; align-items: center; border-radius: 0px;"
+        " border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink);"
+        " background: var(--zist-pressed); }"
+    ".zist-insp-seg-btn { height: 22px; flex-grow: 1; flex-basis: 0px; min-width: 0px; padding: 0px 6px;"
+        " border-width: 1px; border-color: transparent; border-radius: 2px; background: transparent; color: var(--zist-dim); font-size: 12px; }"
+    ".zist-insp-seg-btn:hover { border-color: var(--zist-bevel-lo); background: var(--zist-bg); color: var(--zist-text); }"
+    ".zist-insp-seg-btn.active { border-color: var(--zist-select-ink); background: var(--zist-selected); color: var(--zist-select-ink);"
+        " font-weight: bold; }"
+    ".zist-insp-seg-btn.active:hover { background: var(--zist-title-hover); }"
+    ".zist-insp-seg-btn:focus { outline-width: 1px; outline-color: var(--zist-select-ink); outline-offset: 1px; }"
+    ".zist-insp-seg-btn.active:active, .zist-insp-seg-btn:active { background: var(--zist-surface);"
+        " border-color: var(--zist-bevel-hi); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); }"
     ".zist-insp-row { width: 100%; min-height: 24px; gap: 6px; align-items: center; }"
     ".zist-insp-pin { width: 88px; flex-shrink: 0; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-muted); font-size: 11px; }"
     ".zist-insp-link { height: 24px; flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; padding: 0px 6px; gap: 6px;"
-        " align-items: center; justify-content: start; border-width: 0px; border-radius: 3px; background: transparent;"
-        " transition: background-color 100ms ease; }"
-    ".zist-insp-link:hover { background: var(--zist-hover); }"
-    ".zist-insp-link-icon { width: 14px; flex-shrink: 0; color: var(--zist-faint); font-size: 12px; }"
+        " align-items: center; justify-content: start; border-width: 1px; border-color: transparent; border-radius: 2px;"
+        " background: transparent; transition: background-color 100ms ease; }"
+    ".zist-insp-link:hover { border-color: var(--zist-ink); background: var(--zist-bg); }"
+    ".zist-insp-link-icon { width: 14px; flex-shrink: 0; color: var(--zist-muted); font-size: 12px; }"
     ".zist-insp-link-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; white-space: nowrap;"
-        " text-overflow: ellipsis; color: var(--zist-dim); font-size: 12px; }"
-    ".zist-insp-link-kind { flex-shrink: 0; color: var(--zist-faint); font-size: 10px; }"
+        " text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; }"
+    ".zist-insp-link-kind { flex-shrink: 0; color: var(--zist-muted); font-size: 10px; }"
     ".zist-insp-open { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; padding-left: 6px; white-space: nowrap;"
         " text-overflow: ellipsis; color: var(--zist-faint); font-size: 11px; }"
     ".zist-insp-open.warn { color: var(--zist-warn); }"
-    ".zist-insp-state { flex-shrink: 0; padding: 0px 5px; border-radius: 2px; font-size: 10px;"
-        " background: var(--zist-raised); color: var(--zist-muted); }"
-    ".zist-insp-state.running, .zist-insp-state.done { background: var(--zist-accent-soft); color: var(--zist-accent); }"
-    ".zist-insp-state.failed { background: var(--zist-danger-soft); color: var(--zist-danger); }"
-    ".zist-insp-check { width: 100%; padding: 5px 8px; gap: 6px; align-items: start; border-width: 0px;"
-        " border-left-width: 2px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
-    ".zist-insp-check.ok { border-left-color: var(--zist-accent); background: var(--zist-accent-soft); }"
+    /* Run-state chips keep their text label; colour only reinforces it. */
+    ".zist-insp-state { flex-shrink: 0; padding: 0px 5px; border-width: 1px; border-color: var(--zist-bevel-lo); border-radius: 2px;"
+        " font-size: 10px; font-weight: bold; background: var(--zist-bg); color: var(--zist-muted); }"
+    ".zist-insp-state.running, .zist-insp-state.done { border-color: var(--zist-accent); background: var(--zist-accent-soft);"
+        " color: var(--zist-accent); }"
+    ".zist-insp-state.failed { border-color: var(--zist-danger); background: var(--zist-danger-soft); color: var(--zist-danger); }"
+    ".zist-insp-check { width: 100%; padding: 5px 8px; gap: 6px; align-items: start; border-width: 1px; border-color: var(--zist-warn-edge);"
+        " border-left-width: 3px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
+    ".zist-insp-check.ok { border-color: var(--zist-accent); border-left-color: var(--zist-accent); background: var(--zist-accent-soft); }"
     ".zist-insp-check-icon { flex-shrink: 0; color: var(--zist-warn); font-size: 12px; }"
     ".zist-insp-check.ok .zist-insp-check-icon { color: var(--zist-accent); }"
-    ".zist-insp-check-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 11px; }"
+    ".zist-insp-check-text { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 11px; }"
     ".zist-insp-switch-row { width: 100%; gap: 8px; align-items: center; }"
     ".zist-insp-switch-label { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; color: var(--zist-dim); font-size: 12px; }"
     ".zist-switch { width: 30px; height: 16px; flex-shrink: 0; }"
-    ".zist-insp-select { width: 100%; height: 26px; padding: 0px 8px; flex-shrink: 0; border-width: 1px; border-color: var(--zist-line); border-radius: 3px; background: var(--zist-bg); color: var(--zist-text); font-size: 12px; }"
+    ".zist-insp-select { width: 100%; height: 26px; padding: 0px 8px; flex-shrink: 0; border-width: 1px; border-color: var(--zist-ink);"
+        " border-radius: 2px; background: var(--zist-field); color: var(--zist-text); font-size: 12px;"
+        " shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
+    ".zist-insp-select:hover { background: var(--zist-bg); }"
+    ".zist-insp-select:focus { outline-width: 2px; outline-color: var(--zist-sky); outline-offset: 0px; }"
     ".zist-insp-actions { width: 100%; padding: 14px 12px 14px 12px; gap: 6px; flex-shrink: 0; align-items: center; }";
 
 enum { INSPECTOR_TITLE_LIMIT = 63 };
@@ -382,12 +398,12 @@ static void remove_clicked(Ca_Button *button, void *context)
 
 /**
  * Draw the panel header and return its title label.
- * @param background Glyph fill as RGBA; 0 uses the raised surface colour.
+ * @param background Glyph fill as RGBA; 0 uses the raised control face colour.
  */
 static Ca_Label *draw_head(const char *icon, uint32_t background, const char *title, const char *subtitle)
 {
     ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-head"});
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-glyph", .background = background ? background : 0x161D20FF});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-glyph", .background = background ? background : 0xFFF1DEFF});
     ca_text(&(Ca_TextDesc){.text = icon, .style = "zist-insp-glyph-icon"});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-insp-titles"});

@@ -17,20 +17,20 @@ static const char *const reply_output[] = {"Reply"};
 static const char *const decision_outputs[] = {"Pass", "Fail"};
 
 static const Zist_NodeType node_types[ZIST_NODE_KIND_COUNT] = {
-    [ZIST_NODE_CHAT] = {.kind = ZIST_NODE_CHAT, .id = "chat", .name = "Chat", .accent = 0x1F3A44FF,
+    [ZIST_NODE_CHAT] = {.kind = ZIST_NODE_CHAT, .id = "chat", .name = "Chat", .accent = 0xCFE1F7FF,
                         .outputs = message_output, .output_count = 1},
     [ZIST_NODE_DOCUMENT] = {.kind = ZIST_NODE_DOCUMENT, .id = "document", .name = "Document",
-                            .accent = 0x223D35FF, .outputs = text_output, .output_count = 1},
-    [ZIST_NODE_SKILL] = {.kind = ZIST_NODE_SKILL, .id = "skill", .name = "Skill", .accent = 0x372E4CFF,
+                            .accent = 0xD5ECD9FF, .outputs = text_output, .output_count = 1},
+    [ZIST_NODE_SKILL] = {.kind = ZIST_NODE_SKILL, .id = "skill", .name = "Skill", .accent = 0xD9CCF5FF,
                          .outputs = skill_output, .output_count = 1},
-    [ZIST_NODE_CONCAT] = {.kind = ZIST_NODE_CONCAT, .id = "concat", .name = "Concat", .accent = 0x24364AFF,
+    [ZIST_NODE_CONCAT] = {.kind = ZIST_NODE_CONCAT, .id = "concat", .name = "Concat", .accent = 0xF9E7A6FF,
                           .inputs = concat_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
-    [ZIST_NODE_AGENT] = {.kind = ZIST_NODE_AGENT, .id = "agent", .name = "Agent", .accent = 0x3F3426FF,
+    [ZIST_NODE_AGENT] = {.kind = ZIST_NODE_AGENT, .id = "agent", .name = "Agent", .accent = 0xF7C9A6FF,
                          .inputs = agent_inputs, .input_count = 3, .outputs = reply_output, .output_count = 1},
-    [ZIST_NODE_DECISION] = {.kind = ZIST_NODE_DECISION, .id = "decision", .name = "Decision", .accent = 0x45302FFF,
+    [ZIST_NODE_DECISION] = {.kind = ZIST_NODE_DECISION, .id = "decision", .name = "Decision", .accent = 0xF6CDD6FF,
                             .inputs = decision_inputs, .input_count = 1, .outputs = decision_outputs,
                             .output_count = 2},
-    [ZIST_NODE_LOOP] = {.kind = ZIST_NODE_LOOP, .id = "loop", .name = "Loop", .accent = 0x2F3B24FF,
+    [ZIST_NODE_LOOP] = {.kind = ZIST_NODE_LOOP, .id = "loop", .name = "Loop", .accent = 0xE2EDB8FF,
                         .inputs = loop_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
 };
 

@@ -33,36 +33,51 @@
 #include <string.h>
 
 static const char editor_css[] =
+    /* The split's own background is the 4px gutter between the outlined sidebar and workspace frames. */
     ".zist-editor-split { height: 100%; flex-grow: 1; flex-basis: 1px;"
-        " min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-surface); }"
+        " min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-desk); }"
     ".zist-workspace { height: 100%; flex-grow: 1; min-width: 0px; min-height: 0px; overflow: hidden;"
-        " background: var(--zist-bg); }"
+        " background: var(--zist-bg); border-width: 0px; border-left-width: 2px; border-left-color: var(--zist-ink); }"
     ".zist-graph-page { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
         " overflow: hidden; background: var(--zist-bg); }"
-    ".zist-graph-header { width: 100%; flex-shrink: 0; background: var(--zist-bg); border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
-    ".zist-toolbar { width: 100%; min-height: 34px; padding: 5px 8px; gap: 2px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }"
+    ".zist-graph-header { width: 100%; flex-shrink: 0; background: var(--zist-raised); border-width: 0px;"
+        " border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
+    ".zist-toolbar { width: 100%; min-height: 36px; padding: 5px 10px 7px 10px; gap: 6px; flex-wrap: wrap; align-items: center;"
+        " flex-shrink: 0; }"
     ".zist-toolbar-spacer { flex-grow: 1; min-width: 8px; }"
-    ".zist-button.icon.on { color: var(--zist-accent); }"
+    ".zist-button.icon.on { background: var(--zist-selected); color: var(--zist-select-ink); }"
     ".zist-graph-body { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; min-width: 0px; overflow: hidden; }"
-    ".zist-canvas-host { height: 100%; flex-grow: 1; flex-basis: 0px; min-width: 220px; min-height: 0px; overflow: hidden; }"
+    ".zist-canvas-host { height: 100%; flex-grow: 1; flex-basis: 1px; min-width: 0px; min-height: 0px; overflow: hidden; }"
     ".ca-ng-canvas.zist-canvas { flex-grow: 1; width: 100%; height: 100%; min-height: 0px;"
         " background: var(--zist-bg); overflow: hidden; }"
-    ".ca-ng-grid { background: #11181a; }"
-    ".ca-ng-grid.major { background: #152022; }"
-    ".ca-ng-node { background: var(--zist-raised); border-color: var(--zist-edge); border-radius: 4px; shadow-color: transparent; }"
-    ".ca-ng-node:hover { border-color: #33423f; }"
-    ".ca-ng-node.selected { border-color: var(--zist-accent); }"
+    ".ca-ng-grid { background: #f4e7d7; }"
+    ".ca-ng-grid.major { background: #e8d2bd; }"
+    /* Nodes are small windows: ink outline and a hard ink shadow. Run state recolors the border; selection
+       swaps the shadow to blue, so the two never hide each other. */
+    ".ca-ng-node { background: var(--zist-field); border-color: var(--zist-ink); border-radius: 3px;"
+        " shadow-color: var(--zist-ink); shadow-offset-x: 3px; shadow-offset-y: 3px; shadow-blur: 0px; }"
+    ".ca-ng-node:hover { border-color: var(--zist-select-ink); }"
+    ".ca-ng-node.selected { border-color: var(--zist-select-ink); shadow-color: #5b8fd1; shadow-offset-x: 5px; shadow-offset-y: 5px; }"
     ".ca-ng-title { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-text); font-size: 13px; font-weight: bold; }"
-    ".ca-ng-badge { flex-shrink: 0; padding-left: 8px; color: var(--zist-muted); font-size: 10px; }"
+    ".ca-ng-badge { flex-shrink: 0; padding-left: 8px; color: var(--zist-dim); font-size: 10px; font-weight: bold; }"
+    ".ca-ng-pin { background: var(--zist-edge); }"
+    ".ca-ng-pin.open { background: var(--zist-field); border-color: var(--zist-edge); }"
+    ".ca-ng-pin.target { background: var(--zist-accent); border-color: var(--zist-ink); }"
     ".ca-ng-pin-label { color: var(--zist-dim); font-size: 12px; }"
-    ".ca-ng-separator { background: var(--zist-edge); }"
+    ".ca-ng-pin-stub { background: var(--zist-faint); }"
+    ".ca-ng-separator { background: var(--zist-ink); }"
     ".ca-ng-link { background: var(--zist-accent); }"
-    ".ca-ng-wire.dimmed { opacity: 0.5; }"
-    ".zist-status { width: 100%; height: 24px; flex-shrink: 0; align-items: center; gap: 12px; padding: 0px 12px; background: var(--zist-surface); border-top-width: 1px; border-top-color: var(--zist-line); overflow: hidden; }"
-    ".zist-count { color: var(--zist-muted); font-size: 10px; flex-shrink: 0; letter-spacing: 1px; }"
-    ".zist-hint { color: var(--zist-faint); font-size: 10px; flex-grow: 1; min-width: 0px; text-align: right; }"
-    ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
+    ".ca-ng-box { background: rgba(207, 225, 247, 0.35); border-color: var(--zist-select-ink); }"
+    ".ca-ng-wire.dimmed { opacity: 0.4; }"
+    ".zist-status { width: 100%; height: 24px; flex-shrink: 0; align-items: center; gap: 12px; padding: 0px 12px;"
+        " background: var(--zist-surface); border-width: 0px; border-top-width: 2px; border-top-color: var(--zist-ink); overflow: hidden; }"
+    ".zist-count { color: var(--zist-text); font-size: 10px; font-weight: bold; flex-shrink: 0; letter-spacing: 1px; }"
+    ".zist-hint { color: var(--zist-dim); font-size: 10px; flex-grow: 1; min-width: 0px; text-align: right; }"
+    /* The empty-canvas hint reads as a sticky note. */
+    ".zist-empty { max-width: 320px; padding: 10px 12px; border-width: 1px; border-color: var(--zist-ink);"
+        " background: var(--zist-butter); color: var(--zist-text); font-size: 13px;"
+        " shadow-color: var(--zist-ink); shadow-offset-x: 3px; shadow-offset-y: 3px; shadow-blur: 0px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
 enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT, PAGE_MEMORY, PAGE_COUNT };
@@ -387,16 +402,19 @@ static void link_changed(Ca_NodeGraph *graph, const Ca_NgLinkEvent *event, void 
     }
 }
 
-/** Return the border color expressing a node's state in the current or last run. */
+/**
+ * Return the border color expressing a node's state in the current or last run. On the cream canvas these are
+ * saturated mid tones, so each differs from the default ink outline; running and waiting pulse in brightness.
+ */
 static uint32_t state_color(Zist_StepState state, float pulse)
 {
     switch (state) {
-    case ZIST_STEP_RUNNING: return ca_color(0.35f + 0.21f * pulse, 0.62f + 0.23f * pulse, 0.50f + 0.21f * pulse, 1.0f);
-    case ZIST_STEP_WAITING: return ca_color(0.40f + 0.25f * pulse, 0.62f + 0.18f * pulse, 0.86f, 1.0f);
-    case ZIST_STEP_BLOCKED: return 0xD2A24CFF;
-    case ZIST_STEP_DONE: return 0x4E8A6FFF;
-    case ZIST_STEP_FAILED: return 0xC0606BFF;
-    case ZIST_STEP_BYPASSED: return 0x4A4F57FF;
+    case ZIST_STEP_RUNNING: return ca_color(0.12f + 0.20f * pulse, 0.50f + 0.20f * pulse, 0.30f + 0.16f * pulse, 1.0f);
+    case ZIST_STEP_WAITING: return ca_color(0.16f + 0.20f * pulse, 0.38f + 0.20f * pulse, 0.70f + 0.15f * pulse, 1.0f);
+    case ZIST_STEP_BLOCKED: return 0xC98A12FF;
+    case ZIST_STEP_DONE: return 0x2F7356FF;
+    case ZIST_STEP_FAILED: return 0xC0344AFF;
+    case ZIST_STEP_BYPASSED: return 0xB3A6ADFF;
     default: return 0;
     }
 }
@@ -466,8 +484,9 @@ static void build_canvas(Ca_Div *host, void *context)
         bool feedback = zist_workflow_is_feedback(workflow, link);
         ca_ng_wire(graph, &(Ca_NgWireDesc){
             .src_node = link->from, .src_pin = link->output, .dst_node = link->to, .dst_pin = link->input,
-            .color = feedback ? ca_color(0.62f + 0.20f * glow, 0.52f + 0.18f * glow, 0.28f + 0.10f * glow, 1.0f) :
-                                ca_color(0.30f + 0.26f * glow, 0.56f + 0.29f * glow, 0.49f + 0.22f * glow, 1.0f),
+            /* Idle wires are dark enough to follow on cream; a running or finished source brightens them. */
+            .color = feedback ? ca_color(0.62f + 0.16f * glow, 0.40f + 0.14f * glow, 0.06f + 0.06f * glow, 1.0f) :
+                                ca_color(0.24f - 0.06f * glow, 0.34f + 0.20f * glow, 0.38f - 0.02f * glow, 1.0f),
         });
     }
 

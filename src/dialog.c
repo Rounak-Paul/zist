@@ -4,25 +4,30 @@
 #include <string.h>
 
 const char zist_dialog_css[] =
-    ".zist-dialog { width: 100%; height: 100%; padding: 18px 20px 16px 20px; gap: 10px; overflow: hidden;"
+    /* A cream message card framed in ink, sitting on the peach window body above a row of raised buttons. */
+    ".zist-dialog { width: 100%; height: 100%; padding: 14px 16px 14px 16px; gap: 12px; overflow: hidden;"
         " background: var(--zist-surface); }"
-    ".zist-dialog-body { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; gap: 10px; }"
+    ".zist-dialog-body { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; padding: 12px; gap: 10px;"
+        " border-width: 2px; border-color: var(--zist-ink); background: var(--zist-bg); }"
     ".zist-dialog-heading { width: 100%; color: var(--zist-text); font-size: 14px; font-weight: bold; }"
     ".zist-dialog-message { width: 100%; color: var(--zist-dim); font-size: 12px; }"
     ".zist-dialog-detail { width: 100%; color: var(--zist-muted); font-size: 11px; }"
-    ".zist-dialog-error { width: 100%; color: var(--zist-danger); font-size: 11px; }"
-    ".zist-dialog-buttons { width: 100%; flex-shrink: 0; gap: 8px; justify-content: end; align-items: center; }"
-    ".zist-button.solid { height: 28px; padding: 0px 14px; background: var(--zist-raised); color: var(--zist-text); }"
-    ".zist-button.solid:hover { background: var(--zist-selected); }"
-    ".zist-button.solid.primary { background: var(--zist-accent-soft); color: var(--zist-accent); }"
-    ".zist-button.solid.primary:hover { background: var(--zist-accent-hover); color: #c9f2dd; }"
-    ".zist-button.solid.danger { background: var(--zist-danger-soft); color: var(--zist-danger); }"
-    ".zist-button.solid.danger:hover { background: #3a2226; color: #f3b3ba; }";
+    ".zist-dialog-error { width: 100%; padding: 4px 8px; border-width: 1px; border-color: var(--zist-danger);"
+        " background: var(--zist-danger-soft); color: var(--zist-danger); font-size: 11px; }"
+    ".zist-dialog-buttons { width: 100%; flex-shrink: 0; padding: 0px 2px 2px 0px; gap: 10px; justify-content: end; align-items: center; }"
+    ".zist-button.solid { height: 28px; min-width: 76px; padding: 0px 14px; justify-content: center; }"
+    ".zist-button.solid.primary { border-width: 2px; background: var(--zist-accent-soft); color: var(--zist-text); font-weight: bold; }"
+    ".zist-button.solid.primary:hover { background: var(--zist-accent-hover); }"
+    ".zist-button.solid.danger { border-width: 2px; background: var(--zist-danger-soft); color: var(--zist-danger); font-weight: bold; }"
+    ".zist-button.solid.danger:hover { background: var(--zist-rose); }";
 
 enum {
     DIALOG_WIDTH = 440,
     DIALOG_TITLE_BAR = 34,
+    /* About 380 px of text width inside the framed card; this undercounts so text is never clipped. */
     DIALOG_CHARS_PER_LINE = 46,
+    /* The message card's border and padding, above and below its text. */
+    DIALOG_FRAME = 2 * (2 + 12),
     DIALOG_INPUT_LIMIT = 128,
 };
 
@@ -117,12 +122,14 @@ static int line_count(const char *text)
 /** Size the window to the request so no content is clipped. */
 static int dialog_height(const Entry *entry)
 {
-    int height = DIALOG_TITLE_BAR + 18 + 16 + 28 + 10;
+    /* Window padding, the button row with its shadow allowance, and the gap above it. */
+    int height = DIALOG_TITLE_BAR + 14 + 14 + 28 + 2 + 12 + DIALOG_FRAME;
     if (entry->heading) height += 20 + 10;
     if (*entry->message) height += line_count(entry->message) * 18 + 10;
     if (entry->detail) height += line_count(entry->detail) * 16 + 10;
-    if (entry->prompt) height += 28 + 10 + 16;
-    return height < 150 ? 150 : height;
+    /* The field, and a one-line validation error in its padded box. */
+    if (entry->prompt) height += 28 + 10 + 16 + 10;
+    return height < 160 ? 160 : height;
 }
 
 static void finish(Zist_Dialogs *dialogs, bool confirmed);
