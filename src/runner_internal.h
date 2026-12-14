@@ -12,6 +12,7 @@ enum {
     RUNNER_HISTORY_LIMIT = 48 * 1024,  /* Bytes of earlier conversation given to an agent at once. */
     RUNNER_ITEM_LIMIT = 6 * 1024,      /* Bytes of one earlier reply within that history. */
     RUNNER_TURN_LIMIT = 500,           /* Messages kept in a conversation; the oldest are forgotten. */
+    RUNNER_FLOW_SIZE = 72,             /* A flow name with its terminator; flow names are at most 64 bytes. */
     RUNNER_LIMIT_NOTICE_SIZE = 600,    /* A reply this short that reports a usage limit is the CLI's notice, not an answer. */
 };
 
@@ -30,9 +31,13 @@ typedef struct {
     uint64_t memory_hash;   /* Project memory last sent; 0 when none was. */
 } SessionLane;
 
-/** One agent node's CLI sessions, retained across messages so the conversation continues. */
+/**
+ * One agent node's CLI sessions, retained across messages so the conversation continues. A node is identified by its
+ * flow and its key, because keys repeat across flows.
+ */
 typedef struct Session {
     Zist_Runner *runner;
+    char flow[RUNNER_FLOW_SIZE];
     char key[ZIST_NODE_KEY_SIZE];
     Zist_Agent *agent;
     Zist_AgentConfig config;  /* Configuration of the open agent. */
@@ -94,8 +99,9 @@ typedef struct {
 
 typedef enum { TURN_RUNNING, TURN_DONE, TURN_FAILED, TURN_PAUSED, TURN_CANCELLED } TurnOutcome;
 
-/** One message of the conversation and what the workflow made of it. */
+/** One message of the conversation, the flow it ran through, and what that flow made of it. */
 typedef struct {
+    char flow[RUNNER_FLOW_SIZE];
     char *message;
     Ca_DynArray attachments;  /* Zist_Attachment, as sent. */
     Ca_DynArray items;        /* HistoryItem. */
@@ -108,7 +114,9 @@ typedef struct {
 } RunnerObserver;
 
 struct Zist_Runner {
-    char *root, *flow;
+    char *root, *flow;              /* Project root and the active flow's folder. */
+    char flow_name[RUNNER_FLOW_SIZE];  /* The active flow. */
+    char run_flow[RUNNER_FLOW_SIZE];   /* The flow the current or last run went through. */
     Ca_DynArray observers;
     Ca_DynArray sessions;  /* Session *. */
     Ca_DynArray turns;     /* RunnerTurn *; the last one belongs to the current or last run. */

@@ -51,8 +51,8 @@ static bool append_excerpt(RunnerText *text, const char *value)
  */
 static bool describe_turn(const RunnerTurn *turn, size_t number, const Step *step, bool fresh, RunnerText *out)
 {
-    char heading[48];
-    snprintf(heading, sizeof(heading), "## Message %zu\n", number);
+    char heading[48 + RUNNER_FLOW_SIZE];
+    snprintf(heading, sizeof(heading), "## Message %zu (flow: %s)\n", number, *turn->flow ? turn->flow : "unknown");
     if (!runner_text_append(out, heading) || !runner_text_append(out, "User: ") ||
         !append_excerpt(out, *turn->message ? turn->message : "(attachments only)") || !runner_text_append(out, "\n"))
         return false;
@@ -68,7 +68,8 @@ static bool describe_turn(const RunnerTurn *turn, size_t number, const Step *ste
         for (size_t j = i + 1; j < turn->items.count && !later; ++j) {
             later = items[j].kind == HISTORY_AGENT && items[j].state == ZIST_STEP_DONE && !strcmp(items[j].key, item->key);
         }
-        bool own = !strcmp(item->key, step->key) && item->provider == step->config.provider && !fresh;
+        bool own = !fresh && !strcmp(item->key, step->key) && item->provider == step->config.provider &&
+                   !strcmp(turn->flow, step->session->flow);
         if (later || own) continue;
         if (!append_format(out, "\n### %s (%s)\n", item->title, zist_agent_provider_name(item->provider)) ||
             !append_excerpt(out, item->text) || !runner_text_append(out, "\n"))

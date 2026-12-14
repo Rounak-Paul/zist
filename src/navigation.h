@@ -26,6 +26,11 @@ typedef struct {
      * rebuild of the pane, so the owner can forget the widgets it drew last time.
      */
     void (*source_control)(bool mount, void *context);
+    /**
+     * Draw the Sessions tab in the current UI parent when mount is true, putting the cursor in its search when focus
+     * is true. Called with false before every rebuild of the pane, like source_control.
+     */
+    void (*sessions)(bool mount, bool focus, void *context);
     void *context;
 } Zist_NavigationCallbacks;
 
@@ -55,6 +60,7 @@ typedef enum {
     ZIST_NAV_SHOW_FLOWS,
     ZIST_NAV_SHOW_LIBRARY,
     ZIST_NAV_SHOW_SOURCE_CONTROL,
+    ZIST_NAV_SHOW_SESSIONS,
     ZIST_NAV_NEW_FLOW,
     ZIST_NAV_RENAME_FLOW,
     ZIST_NAV_DUPLICATE_FLOW,

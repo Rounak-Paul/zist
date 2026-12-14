@@ -115,7 +115,8 @@ add_executable(zist
     src/runner_prompt.c
     src/runner_store.c
     src/sessions.c
-    src/session_page.c
+    src/session_panel.c
+    src/memory_page.c
     src/chat.c
     src/image_cache.c
     src/flow.c

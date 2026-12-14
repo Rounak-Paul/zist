@@ -7,11 +7,12 @@
 #include <stdint.h>
 
 /**
- * Saved conversations. Each session is one file, ~/.zist/sessions/<id>.json, holding its title, project, flow, and
- * the runner's conversation: every message and reply, each agent's CLI session IDs, and a paused run. The store
- * observes the runner: the first message of a new conversation creates a session, and later changes are saved
- * shortly after they happen. Opening a session restores it into the runner, so its agents resume their CLI
- * sessions and a paused run can continue.
+ * Saved conversations, kept per project. A conversation may send its messages through any number of flows; each
+ * message remembers the flow it ran through. Each session is two files in ~/.zist/sessions: <id>.json, a summary
+ * read when listing, and <id>.conversation.json, the runner's conversation with every message and reply, each agent's
+ * CLI session IDs, and a paused run. The store observes the runner: the first message of a new conversation creates a
+ * session, and later changes are saved shortly after they happen. Opening a session restores it into the runner, so
+ * its agents resume their CLI sessions and a paused run can continue.
  */
 typedef struct Zist_Sessions Zist_Sessions;
 
@@ -25,7 +26,9 @@ typedef enum {
 
 typedef struct {
     char id[ZIST_SESSION_ID_SIZE];
-    char *title, *project, *flow;
+    char *title, *project;
+    char *flows;   /* The flows its messages ran through, in first-use order, joined with ", ". */
+    char *search;  /* The start of its user messages, for search. */
     int64_t created, updated;  /* Unix seconds. */
     size_t messages;
     Zist_SessionStatus status;
@@ -50,16 +53,19 @@ Zist_Sessions *zist_sessions_create(const char *home, Zist_Runner *runner);
 bool zist_sessions_observe(Zist_Sessions *sessions, Zist_SessionsObserver observer, void *context);
 
 /**
- * Set the project and flow that new sessions belong to and that the list shows. The runner must already have been
- * pointed at them, which saved and closed the previous session.
+ * Set the project that new sessions belong to and that the list shows. The runner must already have been pointed at
+ * it, which saved and closed the previous session.
  */
-bool zist_sessions_set_scope(Zist_Sessions *sessions, const char *project, const char *flow);
+bool zist_sessions_set_project(Zist_Sessions *sessions, const char *project);
 
-/** Follow a flow rename, updating the stored sessions that name it. */
+/** Follow a flow rename through every stored session that used the flow. The runner follows it in the active one. */
 void zist_sessions_rename_flow(Zist_Sessions *sessions, const char *previous, const char *name);
 
 /** Return the project's sessions, most recently updated first. The array stays valid until the next change. */
 const Zist_SessionInfo *zist_sessions_list(const Zist_Sessions *sessions, size_t *count);
+
+/** Report whether a session matches a search: every word of query appears in its title, flows, or messages. */
+bool zist_sessions_matches(const Zist_SessionInfo *info, const char *query);
 
 /** Find a session of any project by ID, or NULL. */
 const Zist_SessionInfo *zist_sessions_find(const Zist_Sessions *sessions, const char *id);
@@ -68,7 +74,8 @@ const Zist_SessionInfo *zist_sessions_find(const Zist_Sessions *sessions, const 
 const char *zist_sessions_active(const Zist_Sessions *sessions);
 
 /**
- * Save the active session and restore another into the runner. The caller first activates the session's flow.
+ * Save the active session and restore another into the runner. The active flow does not change; a paused message
+ * resumes once its own flow is active.
  * @param error Receives a static reason when the session cannot be opened.
  */
 bool zist_sessions_open(Zist_Sessions *sessions, const char *id, const char **error);
@@ -79,7 +86,7 @@ bool zist_sessions_start_new(Zist_Sessions *sessions);
 /** Give a session a new title; blank restores one from its first message. */
 bool zist_sessions_rename(Zist_Sessions *sessions, const char *id, const char *title);
 
-/** Delete a session's file. Deleting the active session starts a new conversation. */
+/** Delete a session's files. Deleting the active session starts a new conversation. */
 bool zist_sessions_remove(Zist_Sessions *sessions, const char *id);
 
 /** Write a pending change once its delay has passed. Returns true while a save is pending. */

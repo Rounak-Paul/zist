@@ -145,7 +145,7 @@ Session *runner_session(Zist_Runner *runner, const char *key, bool create)
 {
     Session *const *sessions = runner->sessions.data;
     for (size_t i = 0; i < runner->sessions.count; ++i) {
-        if (!strcmp(sessions[i]->key, key)) return sessions[i];
+        if (!strcmp(sessions[i]->key, key) && !strcmp(sessions[i]->flow, runner->run_flow)) return sessions[i];
     }
     if (!create) return NULL;
     Session *session = calloc(1, sizeof(*session));
@@ -154,6 +154,7 @@ Session *runner_session(Zist_Runner *runner, const char *key, bool create)
         return NULL;
     }
     session->runner = runner;
+    snprintf(session->flow, sizeof(session->flow), "%s", runner->run_flow);
     snprintf(session->key, sizeof(session->key), "%s", key);
     return session;
 }
@@ -1023,17 +1024,44 @@ bool zist_runner_set_flow(Zist_Runner *runner, const char *directory)
 {
     char *copy = runner_copy(directory);
     if (!copy) return false;
-    abort_run(runner, "The flow changed.");
-    clear_conversation(runner);
+    if (runner->phase == ZIST_RUN_ACTIVE && !runner->pausing) {
+        free(runner->pause_reason);
+        runner->pause_reason = runner_copy("You switched to another flow.");
+        zist_runner_stop(runner);
+    }
     free(runner->flow);
     runner->flow = copy;
+    snprintf(runner->flow_name, sizeof(runner->flow_name), "%s", zist_project_basename(directory));
+    runner_emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STATES_CHANGED});
     return true;
+}
+
+/** Replace one flow name field when it names the renamed flow. */
+static void replace_flow(char *name, size_t size, const char *previous, const char *current)
+{
+    if (!strcmp(name, previous)) snprintf(name, size, "%s", current);
+}
+
+void zist_runner_rename_flow(Zist_Runner *runner, const char *previous, const char *current)
+{
+    if (!previous || !current || strlen(current) >= RUNNER_FLOW_SIZE) return;
+    replace_flow(runner->flow_name, sizeof(runner->flow_name), previous, current);
+    replace_flow(runner->run_flow, sizeof(runner->run_flow), previous, current);
+    Session **sessions = runner->sessions.data;
+    for (size_t i = 0; i < runner->sessions.count; ++i) {
+        replace_flow(sessions[i]->flow, sizeof(sessions[i]->flow), previous, current);
+    }
+    RunnerTurn **turns = runner->turns.data;
+    for (size_t i = 0; i < runner->turns.count; ++i) replace_flow(turns[i]->flow, sizeof(turns[i]->flow), previous, current);
 }
 
 bool zist_runner_move_flow(Zist_Runner *runner, const char *directory)
 {
     char *copy = runner_copy(directory);
     if (!copy) return false;
+    char previous[RUNNER_FLOW_SIZE];
+    snprintf(previous, sizeof(previous), "%s", runner->flow_name);
+    zist_runner_rename_flow(runner, previous, zist_project_basename(directory));
     free(runner->flow);
     runner->flow = copy;
     return true;
@@ -1068,6 +1096,7 @@ static bool push_turn(Zist_Runner *runner, const char *message, const Zist_Attac
     if (!turn) return false;
     ca_dyn_array_init(&turn->attachments, sizeof(Zist_Attachment));
     ca_dyn_array_init(&turn->items, sizeof(HistoryItem));
+    snprintf(turn->flow, sizeof(turn->flow), "%s", runner->run_flow);
     turn->message = runner_copy(message ? message : "");
     bool ok = turn->message && ca_dyn_array_reserve(&turn->attachments, count ? count : 1);
     for (size_t i = 0; ok && i < count; ++i) {
@@ -1101,6 +1130,7 @@ bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const
 
     if (runner->phase == ZIST_RUN_HALTED) zist_runner_discard(runner);
     runner_clear_steps(runner);
+    snprintf(runner->run_flow, sizeof(runner->run_flow), "%s", runner->flow_name);
     if (!snapshot(runner, workflow) || !push_turn(runner, message, attachments, attachment_count)) {
         runner_clear_steps(runner);
         *error = "Out of memory.";
@@ -1111,7 +1141,7 @@ bool zist_runner_start(Zist_Runner *runner, const Zist_Workflow *workflow, const
     runner->phase = ZIST_RUN_ACTIVE;
     runner->pausing = runner->loop_exhausted = false;
     runner->agent_turns = 0;
-    runner_emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STARTED, .text = turn->message,
+    runner_emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STARTED, .text = turn->message, .title = turn->flow,
                                         .attachments = turn->attachments.data,
                                         .attachment_count = turn->attachments.count});
     checkpoint(runner);
@@ -1166,6 +1196,10 @@ bool zist_runner_resume(Zist_Runner *runner, const Zist_Workflow *workflow, cons
     *error = NULL;
     if (!zist_runner_can_resume(runner)) {
         *error = runner->phase == ZIST_RUN_ACTIVE ? "The message is still running." : "There is nothing to resume.";
+        return false;
+    }
+    if (strcmp(runner->run_flow, runner->flow_name)) {
+        *error = "This message ran through another flow. Switch back to that flow to resume it.";
         return false;
     }
     bool halted = runner->phase == ZIST_RUN_HALTED;
@@ -1264,8 +1298,23 @@ const char *zist_runner_first_message(const Zist_Runner *runner)
     return runner->turns.count ? ((RunnerTurn **)runner->turns.data)[0]->message : NULL;
 }
 
+bool zist_runner_turn(const Zist_Runner *runner, size_t index, const char **message, const char **flow)
+{
+    if (index >= runner->turns.count) return false;
+    const RunnerTurn *turn = ((RunnerTurn *const *)runner->turns.data)[index];
+    *message = turn->message;
+    *flow = turn->flow;
+    return true;
+}
+
+const char *zist_runner_run_flow(const Zist_Runner *runner)
+{
+    return runner->step_count && runner->run_flow[0] ? runner->run_flow : NULL;
+}
+
 Zist_StepState zist_runner_step_state(const Zist_Runner *runner, const char *node)
 {
+    if (strcmp(runner->run_flow, runner->flow_name)) return ZIST_STEP_NONE;
     const Step *step = find_step(runner, node);
     return step ? step->state : ZIST_STEP_NONE;
 }

@@ -15,7 +15,8 @@
 #include "project.h"
 #include "runner.h"
 #include "settings.h"
-#include "session_page.h"
+#include "memory_page.h"
+#include "session_panel.h"
 #include "sessions.h"
 #include "settings_page.h"
 #include "agent_panel.h"
@@ -64,13 +65,13 @@ static const char editor_css[] =
     ".zist-empty { max-width: 320px; color: var(--zist-muted); font-size: 13px; }";
 
 enum { NODE_WIDTH = 182, NODE_SPACING_X = 216, NODE_SPACING_Y = 152 };
-enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT, PAGE_SESSIONS, PAGE_COUNT };
+enum { PAGE_CHAT, PAGE_GRAPH, PAGE_SETTINGS, PAGE_GIT, PAGE_MEMORY, PAGE_COUNT };
 _Static_assert(PAGE_COUNT <= ZIST_WORKSPACE_PAGE_LIMIT, "The workspace must hold every pinned page");
-enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 28 };
+enum { MENU_COUNT = 3, MENU_ITEM_COUNT = 29 };
 
 /** Title bar menu actions handled by the editor itself; COMMAND_NAVIGATION forwards to the Inspector. */
 typedef enum {
-    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_SETTINGS, COMMAND_SESSIONS,
+    COMMAND_CHAT, COMMAND_GRAPH, COMMAND_FIT, COMMAND_SIDEBAR, COMMAND_INSPECTOR, COMMAND_SETTINGS, COMMAND_SESSIONS, COMMAND_MEMORY,
     COMMAND_NEW_CONVERSATION, COMMAND_NAVIGATION
 } EditorCommand;
 
@@ -109,7 +110,8 @@ struct Zist_Editor {
     Zist_Workflow workflow;
     Zist_Settings settings;
     Zist_SettingsPage *settings_page;
-    Zist_SessionPage *session_page;
+    Zist_SessionPanel *session_panel;
+    Zist_MemoryPage *memory_page;
     Zist_Sessions *sessions;
     Zist_Memory *memory;
     uint64_t settings_due;
@@ -240,11 +242,7 @@ static void load_flow(Zist_Editor *editor)
     editor->dirty = false;
     editor->save_due = 0;
     zist_runner_set_flow(editor->runner, directory);
-    zist_sessions_set_scope(editor->sessions, editor->root, editor->flow);
-    if (editor->chat) {
-        zist_chat_set_flow(editor->chat, editor->flow);
-        zist_chat_clear(editor->chat);
-    }
+    if (editor->chat) zist_chat_set_flow(editor->chat, editor->flow);
     if (editor->inspector) {
         zist_graph_inspector_set_flow(editor->inspector, editor->flow);
         zist_graph_inspector_select(editor->inspector, NULL, 0);
@@ -271,12 +269,12 @@ static bool open_project(Zist_Editor *editor, const char *root)
     editor->root = copy;
     zist_runner_set_project(editor->runner, root);
     zist_runner_set_memory(editor->runner, NULL);
-    if (editor->session_page) zist_session_page_set_memory(editor->session_page, NULL);
+    if (editor->memory_page) zist_memory_page_set_memory(editor->memory_page, NULL);
     zist_memory_destroy(editor->memory);
     editor->memory = zist_memory_open(NULL, root);
     zist_runner_set_memory(editor->runner, editor->memory);
-    if (editor->session_page) zist_session_page_set_memory(editor->session_page, editor->memory);
-    if (editor->flow) zist_sessions_set_scope(editor->sessions, root, editor->flow);
+    if (editor->memory_page) zist_memory_page_set_memory(editor->memory_page, editor->memory);
+    zist_sessions_set_project(editor->sessions, root);
     if (editor->git) zist_git_view_set_project(editor->git, root);
     if (editor->chat) zist_chat_clear(editor->chat);
     if (editor->flow) update_title(editor);
@@ -292,6 +290,9 @@ static void flows_event(const Zist_FlowEvent *event, void *context)
         if (editor->flow && !strcmp(event->name, editor->flow)) save_workflow(editor);
         break;
     case ZIST_FLOWS_RENAMED:
+        zist_runner_rename_flow(editor->runner, event->previous, event->name);
+        zist_sessions_rename_flow(editor->sessions, event->previous, event->name);
+        if (editor->chat) zist_chat_rename_flow(editor->chat, event->previous, event->name);
         if (editor->flow && !strcmp(event->previous, editor->flow)) {
             char *name = malloc(strlen(event->name) + 1);
             char *directory = zist_flows_directory(editor->flows, event->name);
@@ -302,7 +303,6 @@ static void flows_event(const Zist_FlowEvent *event, void *context)
                 editor->flow = name;
                 editor->flow_directory = directory;
                 zist_runner_move_flow(editor->runner, directory);
-                zist_sessions_rename_flow(editor->sessions, event->previous, name);
                 zist_chat_set_flow(editor->chat, name);
                 update_title(editor);
             } else {
@@ -845,36 +845,51 @@ static void new_conversation(void *context)
     zist_file_workspace_show_page(editor->files, PAGE_CHAT);
 }
 
-/** Show the Sessions page in a tab of its own. */
+/** Show the Sessions tab of the navigation pane with its search focused. */
 static void show_sessions(void *context)
 {
     Zist_Editor *editor = context;
-    zist_file_workspace_show_page(editor->files, PAGE_SESSIONS);
+    zist_navigation_command(editor->navigation, ZIST_NAV_SHOW_SESSIONS);
 }
 
-/** Open a saved session in the chat, first switching to its flow when that flow still exists. */
+/** Show the project memory page in a tab of its own. */
+static void show_memory(void *context)
+{
+    Zist_Editor *editor = context;
+    zist_file_workspace_show_page(editor->files, PAGE_MEMORY);
+}
+
+/** Draw the Sessions tab into the navigation pane, or forget the widgets drawn last time. */
+static void sessions_pane(bool mount, bool focus, void *context)
+{
+    Zist_Editor *editor = context;
+    if (editor->session_panel) zist_session_panel_mount(editor->session_panel, mount, focus);
+}
+
+/** Make a flow active by name, for a run that must resume in the flow it went through. */
+static bool activate_session_flow(const char *name, void *context)
+{
+    Zist_Editor *editor = context;
+    const char *error = NULL;
+    if (!zist_flows_find(editor->flows, name)) return false;
+    if (!zist_flows_activate(editor->flows, name, &error)) {
+        show_session_error(editor, "The flow could not be opened.", error ? error : "The flow is unavailable.");
+        return false;
+    }
+    return true;
+}
+
+/** Open a saved session in the chat. The active flow stays; the conversation's next message runs through it. */
 static void open_session(const char *id, void *context)
 {
     Zist_Editor *editor = context;
-    const Zist_SessionInfo *info = zist_sessions_find(editor->sessions, id);
     const char *error = NULL;
-    if (!info) {
-        show_session_error(editor, "The session could not be opened.", "This session no longer exists.");
-        return;
-    }
     if (zist_runner_busy(editor->runner)) {
         show_session_error(editor, "The session could not be opened.",
                            "Wait for the current message to finish, or stop it, first.");
         return;
     }
-    char session[ZIST_SESSION_ID_SIZE];
-    snprintf(session, sizeof(session), "%s", id);
-    if (editor->flow && strcmp(info->flow, editor->flow) && zist_flows_find(editor->flows, info->flow) &&
-        !zist_flows_activate(editor->flows, info->flow, &error)) {
-        show_session_error(editor, "The session's flow could not be opened.", error ? error : "The flow is unavailable.");
-        return;
-    }
-    if (!zist_sessions_open(editor->sessions, session, &error)) {
+    if (!zist_sessions_open(editor->sessions, id, &error)) {
         show_session_error(editor, "The session could not be opened.", error ? error : "Its file could not be read.");
         return;
     }
@@ -924,6 +939,9 @@ static void menu_selected(void *context)
     case COMMAND_SESSIONS:
         show_sessions(editor);
         break;
+    case COMMAND_MEMORY:
+        show_memory(editor);
+        break;
     case COMMAND_NEW_CONVERSATION:
         new_conversation(editor);
         break;
@@ -967,7 +985,8 @@ static void install_menus(Zist_Editor *editor)
         {1, "New skill…", COMMAND_NAVIGATION, ZIST_NAV_NEW_SKILL},
         {2, SHORTCUT("Chat", "1"), COMMAND_CHAT, 0},
         {2, SHORTCUT("Graph", "2"), COMMAND_GRAPH, 0},
-        {2, SHORTCUT("Sessions and memory", "3"), COMMAND_SESSIONS, 0},
+        {2, SHORTCUT("Sessions", "3"), COMMAND_SESSIONS, 0},
+        {2, "Project memory", COMMAND_MEMORY, 0},
         {2, "New conversation", COMMAND_NEW_CONVERSATION, 0},
         {2, NULL, 0, 0},
         {2, SHORTCUT("Toggle sidebar", "B"), COMMAND_SIDEBAR, 0},
@@ -1117,26 +1136,25 @@ static bool build_shell(Zist_Editor *editor)
     ca_div_end();
     editor->chat = zist_chat_mount(editor->window, editor->runner, &editor->workflow, &editor->settings, &(Zist_ChatCallbacks){
         .open_link = open_chat_link, .open_flows = chat_flow_clicked, .new_conversation = new_conversation,
-        .show_sessions = show_sessions, .switch_provider = switch_provider, .context = editor,
+        .show_sessions = show_sessions, .activate_flow = activate_session_flow, .switch_provider = switch_provider,
+        .context = editor,
     });
     build_graph_page(editor);
     editor->settings_page = zist_settings_page_mount(&editor->settings, &(Zist_SettingsCallbacks){
         .changed = settings_edited, .context = editor,
     });
     Ca_Div *git_page = zist_git_view_mount_page(editor->git);
-    editor->session_page = zist_session_page_mount(editor->sessions, editor->dialogs, &(Zist_SessionPageCallbacks){
-        .open_session = open_session, .new_conversation = new_conversation, .context = editor,
-    });
-    if (editor->session_page) zist_session_page_set_memory(editor->session_page, editor->memory);
-    if (editor->chat && editor->settings_page && git_page && editor->session_page) {
+    editor->memory_page = zist_memory_page_mount(editor->dialogs);
+    if (editor->memory_page) zist_memory_page_set_memory(editor->memory_page, editor->memory);
+    if (editor->chat && editor->settings_page && git_page && editor->memory_page) {
         const Zist_WorkspacePage pages[] = {
             [PAGE_CHAT] = {.label = CA_ICON_NF_COD_COMMENT_DISCUSSION "  Chat", .div = zist_chat_page(editor->chat)},
             [PAGE_GRAPH] = {.label = CA_ICON_NF_COD_TYPE_HIERARCHY "  Graph", .div = editor->graph_page},
             [PAGE_SETTINGS] = {.label = CA_ICON_NF_COD_SETTINGS_GEAR "  Settings",
                                .div = zist_settings_page_div(editor->settings_page), .transient = true},
             [PAGE_GIT] = {.label = CA_ICON_NF_COD_SOURCE_CONTROL "  Git", .div = git_page, .transient = true},
-            [PAGE_SESSIONS] = {.label = CA_ICON_NF_COD_HISTORY "  Sessions",
-                               .div = zist_session_page_div(editor->session_page), .transient = true},
+            [PAGE_MEMORY] = {.label = CA_ICON_NF_COD_LIGHTBULB "  Memory", .div = zist_memory_page_div(editor->memory_page),
+                             .transient = true},
         };
         editor->files = zist_file_workspace_mount(editor->instance, editor->window, editor->dialogs, pages, PAGE_COUNT, tabs,
                                                   add_open_file, editor);
@@ -1150,7 +1168,7 @@ static bool build_shell(Zist_Editor *editor)
     ca_ui_end();
     if (editor->inspector) zist_graph_inspector_set_flow(editor->inspector, editor->flow);
     return navigation_mounted && editor->chat && editor->files && editor->inspector && editor->settings_page &&
-           editor->session_page;
+           editor->memory_page;
 }
 
 /** Close the project picker when its owning editor window closes. */
@@ -1166,7 +1184,7 @@ static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
     const char *const sheets[] = {
         zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
         zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
-        zist_git_view_css, zist_session_page_css,
+        zist_git_view_css, zist_session_panel_css, zist_memory_page_css,
     };
     char *preferences = zist_settings_css(settings);
     if (!preferences) return NULL;
@@ -1218,14 +1236,17 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
         .open_file = open_git_file, .unsaved = unsaved_files, .files_changed = git_files_changed,
         .show_output = show_git_page, .open_folder = open_git_folder, .context = editor,
     }) : NULL;
-    if (!editor->dialogs || !editor->models || !editor->git) {
+    editor->session_panel = editor->dialogs ? zist_session_panel_create(editor->sessions, editor->dialogs,
+        &(Zist_SessionPanelCallbacks){.open_session = open_session, .new_conversation = new_conversation,
+                                      .show_memory = show_memory, .context = editor}) : NULL;
+    if (!editor->dialogs || !editor->models || !editor->git || !editor->session_panel) {
         zist_editor_destroy(editor);
         return NULL;
     }
     editor->navigation = zist_navigation_create(instance, editor->dialogs, directory, editor->flows, &(Zist_NavigationCallbacks){
         .add_document = add_document_node, .document_removed = forget_workspace_file, .open_file = open_workspace_file,
         .project_changed = project_changed, .show_graph = show_graph, .show_settings = show_settings,
-        .source_control = source_control, .context = editor,
+        .source_control = source_control, .sessions = sessions_pane, .context = editor,
     });
     if (!editor->navigation || !open_project(editor, zist_navigation_root(editor->navigation))) {
         zist_editor_destroy(editor);
@@ -1328,7 +1349,8 @@ void zist_editor_destroy(Zist_Editor *editor)
     zist_workflow_destroy(&editor->workflow);
     zist_navigation_destroy(editor->navigation);
     zist_dialogs_destroy(editor->dialogs);
-    zist_session_page_destroy(editor->session_page);
+    zist_memory_page_destroy(editor->memory_page);
+    zist_session_panel_destroy(editor->session_panel);
     zist_flows_destroy(editor->flows);
     zist_file_workspace_destroy(editor->files);
     ca_css_destroy(editor->style);

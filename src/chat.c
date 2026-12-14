@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "flow.h"
 #include "image_cache.h"
 #include "markdown.h"
 #include "settings.h"
@@ -19,6 +20,8 @@ const char zist_chat_css[] =
     ".zist-chat-log { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 24px 20px 16px 20px; align-items: center; overflow-y: auto; overflow-x: hidden; }"
     ".zist-chat-column { width: 100%; max-width: 760px; gap: 24px; flex-shrink: 0; }"
     ".zist-chat-turn { width: 100%; gap: 16px; }"
+    ".zist-chat-flow-mark { width: 100%; gap: 8px; align-items: center; color: var(--zist-faint); font-size: 11px; }"
+    ".zist-chat-flow-line { height: 1px; flex-grow: 1; background: var(--zist-line); }"
     ".zist-chat-user-row { width: 100%; padding-left: 72px; justify-content: flex-end; }"
     ".zist-chat-user { min-width: 0px; flex-shrink: 1; padding: 8px 12px; border-radius: 0px; border-width: 0px; border-right-width: 2px; border-right-color: var(--zist-accent); background: var(--zist-raised); }"
     ".zist-chat-user-text { min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 14px; }"
@@ -190,6 +193,7 @@ typedef struct {
 
 typedef struct {
     char *message;
+    char flow[ZIST_FLOW_NAME_LIMIT + 1];  /* The flow the message ran through; empty when unknown. */
     Media *media;
     size_t media_count;
     Ca_DynArray items;
@@ -1051,6 +1055,17 @@ static void build_log(Ca_Div *div, void *context)
         snprintf(key, sizeof(key), "turn-%zu", i);
         ca_reconcile_key(key);
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-turn"});
+        if (i && *turn->flow && strcmp(turn->flow, turns[i - 1]->flow)) {
+            char mark[ZIST_FLOW_NAME_LIMIT + 32];
+            snprintf(mark, sizeof(mark), "%s  Continued in %s", CA_ICON_NF_COD_LAYERS, turn->flow);
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-flow-mark"});
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-flow-line"});
+            ca_div_end();
+            ca_text(&(Ca_TextDesc){.text = mark});
+            ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-flow-line"});
+            ca_div_end();
+            ca_div_end();
+        }
         if (turn->media_count) draw_turn_media(chat, turn);
         if (*turn->message) {
             ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user-row"});
@@ -1084,6 +1099,7 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         if (turn) {
             ca_dyn_array_init(&turn->items, sizeof(Item *));
             turn->message = copy_text(event->text);
+            snprintf(turn->flow, sizeof(turn->flow), "%s", event->title ? event->title : "");
             turn->media = event->attachment_count ? calloc(event->attachment_count, sizeof(Media)) : NULL;
             for (size_t i = 0; turn->media && i < event->attachment_count; ++i) {
                 Media *media = &turn->media[turn->media_count];
@@ -1249,7 +1265,7 @@ static void reset_clicked(Ca_Button *button, void *context)
     chat->callbacks.new_conversation(chat->callbacks.context);
 }
 
-/** Show the saved sessions and the project's memory. */
+/** Show the project's saved sessions. */
 static void history_clicked(Ca_Button *button, void *context)
 {
     (void)button;
@@ -1270,6 +1286,21 @@ static void discard_clicked(Ca_Button *button, void *context)
     (void)button;
     Zist_Chat *chat = context;
     zist_runner_discard(chat->runner);
+}
+
+/** Make the flow the paused run went through active, so it can resume. */
+static void run_flow_clicked(Ca_Button *button, void *context)
+{
+    (void)button;
+    Zist_Chat *chat = context;
+    const char *flow = zist_runner_run_flow(chat->runner);
+    if (!flow) return;
+    char name[ZIST_FLOW_NAME_LIMIT + 1];
+    snprintf(name, sizeof(name), "%s", flow);
+    if (!chat->callbacks.activate_flow(name, chat->callbacks.context)) {
+        chat->run_error = "That flow no longer exists, so this message cannot resume. Discard it or send a new message.";
+        ca_div_invalidate(chat->run_bar);
+    }
 }
 
 /** Move the agent that paused the run to the other provider, then continue. */
@@ -1295,14 +1326,32 @@ static void build_run_bar(Ca_Div *div, void *context)
     (void)div;
     Zist_Chat *chat = context;
     bool paused = zist_runner_phase(chat->runner) == ZIST_RUN_HALTED;
+    const char *run_flow = zist_runner_run_flow(chat->runner);
+    bool elsewhere = run_flow && chat->flow_name && strcmp(run_flow, chat->flow_name);
     char text[480];
     if (chat->run_error) snprintf(text, sizeof(text), "%s", chat->run_error);
+    else if (elsewhere) snprintf(text, sizeof(text), "%s · This message ran through %s. Switch back to it to %s.",
+                                 paused ? "Paused" : "Did not finish", run_flow, paused ? "resume" : "retry");
     else if (paused) snprintf(text, sizeof(text), "Paused · %s Sending a new message discards this run.",
                               chat->pause_reason ? chat->pause_reason : "Resume to continue.");
     else snprintf(text, sizeof(text), "The last message did not finish. Retry runs its failed steps again.");
     ca_text(&(Ca_TextDesc){.text = paused ? CA_ICON_NF_COD_DEBUG_PAUSE : CA_ICON_NF_COD_WARNING, .style = "zist-chat-runbar-icon"});
     ca_text(&(Ca_TextDesc){.text = text, .wrap = true, .style = "zist-chat-runbar-text"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-row"});
+    if (elsewhere) {
+        char label[ZIST_FLOW_NAME_LIMIT + 32];
+        snprintf(label, sizeof(label), "%s  Switch to %s", CA_ICON_NF_COD_LAYERS, run_flow);
+        ca_btn_begin(&(Ca_BtnDesc){.text = label, .style = "zist-button primary", .on_click = run_flow_clicked,
+                                   .click_data = chat});
+        ca_btn_end();
+        if (paused) {
+            ca_btn_begin(&(Ca_BtnDesc){.text = "Discard", .style = "zist-button", .on_click = discard_clicked,
+                                       .click_data = chat});
+            ca_btn_end();
+        }
+        ca_div_end();
+        return;
+    }
     const Zist_WorkflowNode *node = paused && chat->pause_node[0] ?
         ca_dyn_array_at_const(&chat->workflow->nodes, zist_workflow_index(chat->workflow, chat->pause_node)) : NULL;
     if (node && node->type->kind == ZIST_NODE_AGENT) {
@@ -1417,7 +1466,7 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     chat->history = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_HISTORY, .style = "zist-button icon",
                                                .on_click = history_clicked, .click_data = chat});
     ca_btn_end();
-    ca_tooltip_for_widget(chat->history, &(Ca_TooltipDesc){.text = "Sessions and memory"});
+    ca_tooltip_for_widget(chat->history, &(Ca_TooltipDesc){.text = "Sessions"});
     chat->reset = ca_btn_begin(&(Ca_BtnDesc){.text = CA_ICON_NF_COD_ADD, .style = "zist-button icon disabled",
                                              .disabled = true, .on_click = reset_clicked, .click_data = chat});
     ca_btn_end();
@@ -1545,6 +1594,15 @@ void zist_chat_clear(Zist_Chat *chat)
     update_flow(chat);
 }
 
+void zist_chat_rename_flow(Zist_Chat *chat, const char *previous, const char *name)
+{
+    Turn **turns = chat->turns.data;
+    for (size_t i = 0; i < chat->turns.count; ++i) {
+        if (!strcmp(turns[i]->flow, previous)) snprintf(turns[i]->flow, sizeof(turns[i]->flow), "%s", name);
+    }
+    ca_div_invalidate(chat->log);
+}
+
 void zist_chat_set_flow(Zist_Chat *chat, const char *name)
 {
     size_t size = strlen(name) + 1;
@@ -1556,6 +1614,8 @@ void zist_chat_set_flow(Zist_Chat *chat, const char *name)
     char label[160];
     snprintf(label, sizeof(label), "%s  %s", CA_ICON_NF_COD_LAYERS, name);
     ca_set_text(chat->flow_chip, label);
+    chat->run_error = NULL;
+    ca_div_invalidate(chat->run_bar);
     update_flow(chat);
     ca_div_invalidate(chat->log);
 }

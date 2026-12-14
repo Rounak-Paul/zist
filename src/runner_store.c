@@ -93,6 +93,7 @@ static bool save_turn(yyjson_mut_doc *doc, yyjson_mut_val *list, const RunnerTur
     yyjson_mut_val *files = object ? yyjson_mut_obj_add_arr(doc, object, "attachments") : NULL;
     yyjson_mut_val *items = files ? yyjson_mut_obj_add_arr(doc, object, "items") : NULL;
     bool ok = items && add_text(doc, object, "message", turn->message, limit) &&
+              yyjson_mut_obj_add_strcpy(doc, object, "flow", turn->flow) &&
               yyjson_mut_obj_add_str(doc, object, "outcome", outcome_ids[turn->outcome]);
     const Zist_Attachment *attachments = turn->attachments.data;
     for (size_t i = 0; ok && i < turn->attachments.count; ++i) ok = yyjson_mut_arr_add_strcpy(doc, files, attachments[i].path);
@@ -123,6 +124,7 @@ static bool save_sessions(const Zist_Runner *runner, yyjson_mut_doc *doc, yyjson
         yyjson_mut_val *object = yyjson_mut_arr_add_obj(doc, list);
         yyjson_mut_val *lanes = object ? yyjson_mut_obj_add_arr(doc, object, "lanes") : NULL;
         ok = lanes && yyjson_mut_obj_add_strcpy(doc, object, "key", session->key) &&
+             yyjson_mut_obj_add_strcpy(doc, object, "flow", session->flow) &&
              yyjson_mut_obj_add_str(doc, object, "provider", provider_ids[session->config.provider]);
         for (int provider = 0; ok && provider < ZIST_PROVIDER_COUNT; ++provider) {
             const SessionLane *lane = &session->lanes[provider];
@@ -263,6 +265,8 @@ static RunnerTurn *load_turn(yyjson_val *object)
     ca_dyn_array_init(&turn->attachments, sizeof(Zist_Attachment));
     ca_dyn_array_init(&turn->items, sizeof(HistoryItem));
     turn->message = runner_copy(message);
+    const char *flow = read_str(object, "flow");
+    snprintf(turn->flow, sizeof(turn->flow), "%s", flow && strlen(flow) < sizeof(turn->flow) ? flow : "");
     size_t outcome = lookup(outcome_ids, sizeof(outcome_ids) / sizeof(outcome_ids[0]), read_str(object, "outcome"));
     turn->outcome = outcome < sizeof(outcome_ids) / sizeof(outcome_ids[0]) ? (TurnOutcome)outcome : TURN_DONE;
     if (turn->outcome == TURN_RUNNING) turn->outcome = TURN_PAUSED;
@@ -317,6 +321,8 @@ static bool load_sessions(Zist_Runner *runner, yyjson_val *agents, Ca_DynArray *
         }
         session->runner = runner;
         snprintf(session->key, sizeof(session->key), "%s", key);
+        const char *flow = read_str(item, "flow");
+        snprintf(session->flow, sizeof(session->flow), "%s", flow && strlen(flow) < sizeof(session->flow) ? flow : "");
         session->config.provider = read_provider(item, "provider");
         size_t lane_index, lane_count;
         yyjson_val *lane;
@@ -427,7 +433,7 @@ static void replay(Zist_Runner *runner)
     for (size_t i = 0; i < runner->turns.count; ++i) {
         const RunnerTurn *turn = turns[i];
         runner_emit(runner, (Zist_RunEvent){.type = ZIST_RUN_STARTED, .replay = true, .text = turn->message,
-                                            .attachments = turn->attachments.data,
+                                            .title = turn->flow, .attachments = turn->attachments.data,
                                             .attachment_count = turn->attachments.count});
         const HistoryItem *items = turn->items.data;
         for (size_t j = 0; j < turn->items.count; ++j) {
@@ -535,6 +541,8 @@ bool zist_runner_load(Zist_Runner *runner, yyjson_val *object, const char **erro
     runner->pausing = false;
     runner->agent_turns = 0;
     runner->loop_exhausted = false;
+    RunnerTurn *newest = runner_current_turn(runner);
+    snprintf(runner->run_flow, sizeof(runner->run_flow), "%s", newest ? newest->flow : "");
     if (restored_run) {
         runner->steps = steps;
         runner->step_count = step_count;

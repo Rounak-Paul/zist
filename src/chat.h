@@ -16,8 +16,10 @@ typedef struct {
     void (*open_flows)(void *context);
     /** Save the conversation and start a new one. */
     void (*new_conversation)(void *context);
-    /** Show the saved sessions and the project's memory. */
+    /** Show the project's saved sessions. */
     void (*show_sessions)(void *context);
+    /** Make a flow active by name so a run that went through it can resume. Returns false when it cannot. */
+    bool (*activate_flow)(const char *name, void *context);
     /** Move an agent node to another provider so a paused run can continue there. Returns false when it cannot. */
     bool (*switch_provider)(const char *node, Zist_AgentProvider provider, void *context);
     void *context;
@@ -33,6 +35,9 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
 
 /** Redraw the transcript after the settings changed. */
 void zist_chat_settings_changed(Zist_Chat *chat);
+
+/** Follow a flow rename in the transcript's flow markers. */
+void zist_chat_rename_flow(Zist_Chat *chat, const char *previous, const char *name);
 
 /** Show the active flow's name in the composer and empty state. */
 void zist_chat_set_flow(Zist_Chat *chat, const char *name);

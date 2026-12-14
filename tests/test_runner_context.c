@@ -18,17 +18,20 @@ static int failures;
     } \
 } while (0)
 
-/* Two messages: the first was answered by a planner and a worker and judged by a gate; the second is current. */
+/*
+ * Two messages: the first ran through Default, where a planner and a worker answered and a gate judged; the second,
+ * current one runs through Review.
+ */
 static const char conversation[] =
     "{\"turns\":["
-    "{\"message\":\"Plan the login page\",\"outcome\":\"done\",\"items\":["
+    "{\"message\":\"Plan the login page\",\"flow\":\"Default\",\"outcome\":\"done\",\"items\":["
     "{\"kind\":\"agent\",\"key\":\"planner\",\"title\":\"Planner\",\"provider\":\"claude\",\"state\":\"done\","
     "\"text\":\"PLAN-ALPHA\"},"
     "{\"kind\":\"agent\",\"key\":\"worker\",\"title\":\"Worker\",\"provider\":\"claude\",\"state\":\"done\","
     "\"text\":\"WORK-ALPHA\"},"
     "{\"kind\":\"decision\",\"key\":\"gate\",\"title\":\"Gate\",\"success\":false}]},"
-    "{\"message\":\"Now add tests\",\"outcome\":\"done\",\"items\":[]}],"
-    "\"agents\":[{\"key\":\"worker\",\"provider\":\"claude\",\"lanes\":["
+    "{\"message\":\"Now add tests\",\"flow\":\"Review\",\"outcome\":\"done\",\"items\":[]}],"
+    "\"agents\":[{\"key\":\"worker\",\"flow\":\"Default\",\"provider\":\"claude\",\"lanes\":["
     "{\"provider\":\"claude\",\"resume\":\"session-1\",\"seen\":0}]}]}";
 
 /** Load a conversation into a runner from JSON text. */
@@ -85,6 +88,7 @@ static void test_history(Zist_Runner *runner)
     const char *prompt = step.prompt ? step.prompt : "";
     CHECK(strstr(prompt, "<conversation_history>"));
     CHECK(strstr(prompt, "Plan the login page"));
+    CHECK(strstr(prompt, "(flow: Default)"));
     CHECK(strstr(prompt, "PLAN-ALPHA"));
     CHECK(!strstr(prompt, "WORK-ALPHA"));
     CHECK(strstr(prompt, "Decision Gate: Fail"));
@@ -111,10 +115,46 @@ static void test_history(Zist_Runner *runner)
     CHECK(runner_compose_prompt(runner, &interrupted, "Finish"));
     CHECK(interrupted.prompt && strstr(interrupted.prompt, "<resumed>"));
 
+    Session other = {.runner = runner};
+    snprintf(other.flow, sizeof(other.flow), "Review");
+    snprintf(other.key, sizeof(other.key), "worker");
+    Step elsewhere = agent_step("worker", &other, ZIST_PROVIDER_CLAUDE);
+    CHECK(runner_compose_prompt(runner, &elsewhere, "Review the work"));
+    CHECK(elsewhere.prompt && strstr(elsewhere.prompt, "WORK-ALPHA"));
+
     free(step.prompt);
     free(switched.prompt);
     free(isolated.prompt);
     free(interrupted.prompt);
+    free(elsewhere.prompt);
+}
+
+/** Agent sessions belong to a flow and a node; switching flows keeps the conversation, and renames follow it. */
+static void test_flows(void)
+{
+    Zist_Runner *runner = zist_runner_create();
+    CHECK(runner && load(runner, conversation));
+    if (!runner) return;
+    CHECK(!strcmp(runner->run_flow, "Review"));
+    snprintf(runner->run_flow, sizeof(runner->run_flow), "Review");
+    CHECK(!runner_session(runner, "worker", false));
+    snprintf(runner->run_flow, sizeof(runner->run_flow), "Default");
+    CHECK(runner_session(runner, "worker", false) == session_of(runner, "worker"));
+
+    CHECK(zist_runner_set_flow(runner, "/flows/Default"));
+    CHECK(zist_runner_turn_count(runner) == 2);
+    CHECK(zist_runner_move_flow(runner, "/flows/Shipping"));
+    const char *message = NULL, *flow = NULL;
+    CHECK(zist_runner_turn(runner, 0, &message, &flow) && !strcmp(flow, "Shipping"));
+    CHECK(zist_runner_turn(runner, 1, &message, &flow) && !strcmp(flow, "Review") && !strcmp(message, "Now add tests"));
+    CHECK(!zist_runner_turn(runner, 2, &message, &flow));
+    CHECK(session_of(runner, "worker") && !strcmp(session_of(runner, "worker")->flow, "Shipping"));
+    CHECK(zist_runner_set_flow(runner, "/flows/Review"));
+    CHECK(zist_runner_turn_count(runner) == 2 && !zist_runner_run_flow(runner));
+    zist_runner_rename_flow(runner, "Shipping", "Release");
+    CHECK(zist_runner_turn(runner, 0, &message, &flow) && !strcmp(flow, "Release"));
+    CHECK(session_of(runner, "worker") && !strcmp(session_of(runner, "worker")->flow, "Release"));
+    zist_runner_destroy(runner);
 }
 
 /** Project memory reaches every agent that uses it, and a continued session is told again only after it changes. */
@@ -212,14 +252,15 @@ static void test_sessions(const char *home)
     uv_fs_req_cleanup(&request);
     CHECK(write_file(home, ".zist/sessions/s1-abc.json",
                      "{\"version\":2,\"id\":\"s1-abc\",\"title\":\"Login work\",\"project\":\"/projects/context\","
-                     "\"flow\":\"Default\",\"created\":100,\"updated\":300,\"messages\":2,\"status\":\"paused\"}"));
+                     "\"flows\":[\"Default\",\"Review\"],\"search\":\"Plan the login page\\nNow add tests\","
+                     "\"created\":100,\"updated\":300,\"messages\":2,\"status\":\"paused\"}"));
     CHECK(write_file(home, ".zist/sessions/s1-abc.conversation.json", conversation));
     CHECK(write_file(home, ".zist/sessions/s2-def.json",
                      "{\"version\":2,\"id\":\"s2-def\",\"title\":\"Lost\",\"project\":\"/projects/context\","
-                     "\"flow\":\"Default\",\"created\":100,\"updated\":200,\"messages\":1,\"status\":\"idle\"}"));
+                     "\"flows\":[\"Default\"],\"created\":100,\"updated\":200,\"messages\":1,\"status\":\"idle\"}"));
     CHECK(write_file(home, ".zist/sessions/s3-ghi.json",
                      "{\"version\":2,\"id\":\"s3-ghi\",\"title\":\"Elsewhere\",\"project\":\"/projects/other\","
-                     "\"flow\":\"Default\",\"created\":100,\"updated\":400,\"messages\":1,\"status\":\"idle\"}"));
+                     "\"flow\":\"Review\",\"created\":100,\"updated\":400,\"messages\":1,\"status\":\"idle\"}"));
     CHECK(write_file(home, ".zist/sessions/broken.json", "{not json"));
 
     Zist_Runner *runner = zist_runner_create();
@@ -229,12 +270,24 @@ static void test_sessions(const char *home)
         zist_runner_destroy(runner);
         return;
     }
-    CHECK(zist_sessions_set_scope(sessions, "/projects/context", "Default"));
+    CHECK(zist_sessions_set_project(sessions, "/projects/context"));
     size_t count = 0;
     const Zist_SessionInfo *list = zist_sessions_list(sessions, &count);
     CHECK(count == 2 && list && !strcmp(list[0].id, "s1-abc") && list[0].messages == 2 &&
-          list[0].status == ZIST_SESSION_PAUSED);
+          list[0].status == ZIST_SESSION_PAUSED && !strcmp(list[0].flows, "Default, Review"));
     CHECK(zist_sessions_find(sessions, "s3-ghi") && !zist_sessions_active(sessions));
+    if (count == 2) {
+        CHECK(zist_sessions_matches(&list[0], NULL) && zist_sessions_matches(&list[0], "  "));
+        CHECK(zist_sessions_matches(&list[0], "LOGIN tests"));
+        CHECK(zist_sessions_matches(&list[0], "review"));
+        CHECK(!zist_sessions_matches(&list[0], "login deploy"));
+        CHECK(!zist_sessions_matches(&list[1], "login"));
+    }
+
+    zist_sessions_rename_flow(sessions, "Review", "Audit");
+    CHECK(!strcmp(zist_sessions_find(sessions, "s1-abc")->flows, "Default, Audit"));
+    CHECK(!strcmp(zist_sessions_find(sessions, "s3-ghi")->flows, "Review"));
+    CHECK(!strcmp(zist_sessions_find(sessions, "s2-def")->flows, "Default"));
 
     const char *error = NULL;
     CHECK(!zist_sessions_open(sessions, "s2-def", &error) && error);
@@ -242,6 +295,8 @@ static void test_sessions(const char *home)
     CHECK(zist_sessions_open(sessions, "s1-abc", &error));
     CHECK(zist_sessions_active(sessions) && !strcmp(zist_sessions_active(sessions), "s1-abc"));
     CHECK(zist_runner_turn_count(runner) == 2);
+    const char *message = NULL, *flow = NULL;
+    CHECK(zist_runner_turn(runner, 1, &message, &flow) && !strcmp(flow, "Audit"));
 
     CHECK(zist_sessions_rename(sessions, "s1-abc", "Renamed"));
     CHECK(!strcmp(zist_sessions_find(sessions, "s1-abc")->title, "Renamed"));
@@ -250,6 +305,8 @@ static void test_sessions(const char *home)
     CHECK(!zist_sessions_rename(sessions, "s2-def", " "));
     CHECK(!strcmp(zist_sessions_find(sessions, "s2-def")->title, "Lost"));
     CHECK(zist_sessions_flush(sessions));
+    const Zist_SessionInfo *saved = zist_sessions_find(sessions, "s1-abc");
+    CHECK(saved && !strcmp(saved->flows, "Default, Audit") && !strcmp(saved->search, "Plan the login page\nNow add tests"));
 
     CHECK(zist_sessions_remove(sessions, "s1-abc"));
     CHECK(!file_exists(home, ".zist/sessions/s1-abc.json") && !file_exists(home, ".zist/sessions/s1-abc.conversation.json"));
@@ -315,6 +372,7 @@ int main(void)
         test_round_trip(runner);
     }
     test_rules();
+    test_flows();
     zist_runner_destroy(runner);
     test_sessions(home);
 

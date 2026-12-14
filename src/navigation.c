@@ -61,21 +61,27 @@ const char zist_navigation_css[] =
     ".zist-flow-spacer { flex-grow: 1; }"
     ".zist-flow-card { width: 100%; padding: 0px 10px 8px 10px; flex-shrink: 0; }";
 
-typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_SOURCE_CONTROL, TAB_COUNT } Tab;
+typedef enum { TAB_FILES, TAB_FLOWS, TAB_LIBRARY, TAB_SESSIONS, TAB_SOURCE_CONTROL, TAB_COUNT } Tab;
 typedef enum { ASK_NONE, ASK_NEW_FLOW, ASK_RENAME_FLOW, ASK_TRASH_FLOW, ASK_TRASH_DOCUMENT } AskKind;
 
-static const char *const tab_titles[] = {"Project", "Flows", "Library", "Source Control"};
+static const char *const tab_titles[] = {"Project", "Flows", "Library", "Sessions", "Source Control"};
 static const char *const tab_tips[] = {
     "Project files", "Flows: switch, create, and manage", "Library: the active flow's instructions and skills",
 #ifdef __APPLE__
+    "Sessions: this project's conversations (⌘3)",
     "Source control: changes, branches, and submodules (⇧⌘G)",
 #else
+    "Sessions: this project's conversations (Ctrl+3)",
     "Source control: changes, branches, and submodules (Ctrl+Shift+G)",
 #endif
 };
 static const char *const tab_icons[] = {
-    CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAYERS, CA_ICON_NF_COD_LIBRARY, CA_ICON_NF_COD_SOURCE_CONTROL,
+    CA_ICON_NF_COD_FILES, CA_ICON_NF_COD_LAYERS, CA_ICON_NF_COD_LIBRARY, CA_ICON_NF_COD_HISTORY,
+    CA_ICON_NF_COD_SOURCE_CONTROL,
 };
+_Static_assert(sizeof(tab_titles) / sizeof(tab_titles[0]) == TAB_COUNT, "Every tab needs a title");
+_Static_assert(sizeof(tab_tips) / sizeof(tab_tips[0]) == TAB_COUNT, "Every tab needs a tooltip");
+_Static_assert(sizeof(tab_icons) / sizeof(tab_icons[0]) == TAB_COUNT, "Every tab needs an icon");
 
 static const char *flow_menu[] = {"Use this flow", "Open graph", "Rename…", "Duplicate", "Export…", "Move to trash…"};
 enum { FLOW_MENU_USE, FLOW_MENU_GRAPH, FLOW_MENU_RENAME, FLOW_MENU_DUPLICATE, FLOW_MENU_EXPORT, FLOW_MENU_TRASH, FLOW_MENU_COUNT };
@@ -1065,11 +1071,19 @@ static void build_pane(Ca_Div *pane, void *context)
     navigation->flow_card = NULL;
     navigation->create.input = NULL;
     if (navigation->callbacks.source_control) navigation->callbacks.source_control(false, navigation->callbacks.context);
+    if (navigation->callbacks.sessions) navigation->callbacks.sessions(false, false, navigation->callbacks.context);
     apply_pending(navigation);
     ca_reconcile_key(tab_titles[navigation->tab]);
     if (navigation->tab == TAB_SOURCE_CONTROL) {
         if (navigation->status) ca_text(&(Ca_TextDesc){.text = navigation->status, .wrap = true, .style = "zist-nav-status"});
         if (navigation->callbacks.source_control) navigation->callbacks.source_control(true, navigation->callbacks.context);
+        return;
+    }
+    if (navigation->tab == TAB_SESSIONS) {
+        if (navigation->callbacks.sessions) {
+            navigation->callbacks.sessions(true, navigation->focus_search, navigation->callbacks.context);
+        }
+        navigation->focus_search = false;
         return;
     }
     draw_header(navigation);
@@ -1178,6 +1192,10 @@ void zist_navigation_command(Zist_Navigation *navigation, Zist_NavigationCommand
         break;
     case ZIST_NAV_SHOW_SOURCE_CONTROL:
         open_tab(navigation, TAB_SOURCE_CONTROL);
+        break;
+    case ZIST_NAV_SHOW_SESSIONS:
+        navigation->focus_search = true;
+        open_tab(navigation, TAB_SESSIONS);
         break;
     case ZIST_NAV_NEW_FLOW:
         new_flow_clicked(NULL, navigation);

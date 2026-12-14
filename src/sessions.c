@@ -2,6 +2,7 @@
 #include "project.h"
 
 #include <ca_array.h>
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,8 +15,9 @@ static const char session_folder[] = ".zist/sessions";
 static const uint64_t save_delay_ns = 300000000ULL;
 
 enum {
-    SUMMARY_LIMIT = 64 * 1024,                /* A session's summary file: title, project, flow, times, counts. */
-    CONVERSATION_LIMIT = 64 * 1024 * 1024,    /* A session's conversation file. */
+    SUMMARY_LIMIT = 64 * 1024,              /* A session's summary file. */
+    CONVERSATION_LIMIT = 64 * 1024 * 1024,  /* A session's conversation file. */
+    SEARCH_LIMIT = 4 * 1024,                /* Bytes of user messages kept for search. */
 };
 
 typedef struct {
@@ -29,7 +31,7 @@ struct Zist_Sessions {
     Ca_DynArray all;      /* Zist_SessionInfo of every project, newest first. */
     Ca_DynArray visible;  /* Zist_SessionInfo copies (borrowed strings) of the current project. */
     Ca_DynArray observers;
-    char *project, *flow;
+    char *project;
     char active[ZIST_SESSION_ID_SIZE];
     char *title;          /* The active session's title. */
     int64_t created;      /* The active session's creation time. */
@@ -78,12 +80,24 @@ static yyjson_doc *read_document(const Zist_Sessions *sessions, const char *id, 
     return doc;
 }
 
+/** Write a mutable document to a session file. */
+static bool write_document(const Zist_Sessions *sessions, const char *id, bool conversation, yyjson_mut_doc *doc)
+{
+    char path[96];
+    session_path(id, conversation, path, sizeof(path));
+    char *json = yyjson_mut_write(doc, 0, NULL);
+    bool written = json && zist_project_write_data(&sessions->home, path, json);
+    free(json);
+    return written;
+}
+
 /** Release an entry's strings. */
 static void free_info(Zist_SessionInfo *info)
 {
     free(info->title);
     free(info->project);
-    free(info->flow);
+    free(info->flows);
+    free(info->search);
 }
 
 /** Notify observers. */
@@ -132,18 +146,53 @@ static bool store_info(Zist_Sessions *sessions, Zist_SessionInfo *info)
     return true;
 }
 
+/** Append text to a growing buffer, keeping it terminated. */
+static bool append(char **buffer, size_t *length, const char *text, size_t count)
+{
+    char *grown = realloc(*buffer, *length + count + 1);
+    if (!grown) return false;
+    memcpy(grown + *length, text, count);
+    *length += count;
+    grown[*length] = '\0';
+    *buffer = grown;
+    return true;
+}
+
+/**
+ * Join a summary's flow names with ", ". Summaries written before conversations could span flows name one flow.
+ * @return An owned string, empty when there are none.
+ */
+static char *join_flows(yyjson_val *flows, const char *legacy)
+{
+    if (!yyjson_is_arr(flows)) return copy_text(legacy ? legacy : "");
+    char *joined = copy_text("");
+    size_t length = 0, index, count;
+    yyjson_val *flow;
+    yyjson_arr_foreach(flows, index, count, flow) {
+        const char *name = yyjson_get_str(flow);
+        if (!joined || !name) continue;
+        if ((length && !append(&joined, &length, ", ", 2)) || !append(&joined, &length, name, strlen(name))) {
+            free(joined);
+            joined = NULL;
+        }
+    }
+    return joined;
+}
+
 /** Read a session file's summary. Returns false when it is not a session. */
 static bool read_info(yyjson_val *root, const char *id, Zist_SessionInfo *info)
 {
     const char *title = yyjson_get_str(yyjson_obj_get(root, "title"));
     const char *project = yyjson_get_str(yyjson_obj_get(root, "project"));
-    const char *flow = yyjson_get_str(yyjson_obj_get(root, "flow"));
+    const char *search = yyjson_get_str(yyjson_obj_get(root, "search"));
     const char *status = yyjson_get_str(yyjson_obj_get(root, "status"));
     yyjson_val *created = yyjson_obj_get(root, "created"), *updated = yyjson_obj_get(root, "updated");
     yyjson_val *messages = yyjson_obj_get(root, "messages");
-    if (!title || !project || !flow) return false;
+    if (!title || !project) return false;
     *info = (Zist_SessionInfo){
-        .title = copy_text(title), .project = copy_text(project), .flow = copy_text(flow),
+        .title = copy_text(title), .project = copy_text(project),
+        .flows = join_flows(yyjson_obj_get(root, "flows"), yyjson_get_str(yyjson_obj_get(root, "flow"))),
+        .search = copy_text(search ? search : ""),
         .created = yyjson_is_int(created) ? yyjson_get_int(created) : 0,
         .updated = yyjson_is_int(updated) ? yyjson_get_int(updated) : 0,
         .messages = yyjson_is_uint(messages) ? (size_t)yyjson_get_uint(messages) : 0,
@@ -151,14 +200,14 @@ static bool read_info(yyjson_val *root, const char *id, Zist_SessionInfo *info)
                   status && !strcmp(status, "failed") ? ZIST_SESSION_FAILED : ZIST_SESSION_IDLE,
     };
     snprintf(info->id, sizeof(info->id), "%s", id);
-    if (!info->title || !info->project || !info->flow) {
+    if (!info->title || !info->project || !info->flows || !info->search) {
         free_info(info);
         return false;
     }
     return true;
 }
 
-/** Read every session file's summary. */
+/** Read every session's summary. */
 static void scan(Zist_Sessions *sessions)
 {
     char *folder = malloc(strlen(sessions->home.root) + sizeof(session_folder) + 2);
@@ -211,56 +260,90 @@ static const char *status_id(const Zist_Runner *runner)
     return "idle";
 }
 
-/** Write the active session, with the runner's conversation, and update its entry. */
+/**
+ * Add the active conversation's flows, in first-use order, and the start of its messages to a summary.
+ * @param flows  Receives the flows joined with ", ".
+ * @param search Receives the messages, one per line, cut on a UTF-8 boundary at SEARCH_LIMIT bytes.
+ */
+static bool add_contents(const Zist_Runner *runner, yyjson_mut_doc *doc, yyjson_mut_val *root, char **flows,
+                         char **search)
+{
+    yyjson_mut_val *list = yyjson_mut_obj_add_arr(doc, root, "flows");
+    *flows = copy_text("");
+    *search = copy_text("");
+    size_t flows_length = 0, search_length = 0;
+    bool ok = list && *flows && *search;
+    const char *message, *flow;
+    for (size_t i = 0; ok && zist_runner_turn(runner, i, &message, &flow); ++i) {
+        bool seen = !*flow;
+        size_t index, count;
+        yyjson_mut_val *item;
+        yyjson_mut_arr_foreach(list, index, count, item) seen |= !strcmp(yyjson_mut_get_str(item), flow);
+        if (!seen) {
+            ok = yyjson_mut_arr_add_strcpy(doc, list, flow) &&
+                 (!flows_length || append(flows, &flows_length, ", ", 2)) && append(flows, &flows_length, flow, strlen(flow));
+        }
+        size_t room = search_length < SEARCH_LIMIT ? SEARCH_LIMIT - search_length : 0, take = strlen(message);
+        if (ok && room > 1 && take) {
+            if (take > room - 1) {
+                take = room - 1;
+                while (take && ((unsigned char)message[take] & 0xC0) == 0x80) --take;
+            }
+            ok = (!search_length || append(search, &search_length, "\n", 1)) && append(search, &search_length, message, take);
+        }
+    }
+    return ok && yyjson_mut_obj_add_strcpy(doc, root, "search", *search);
+}
+
+/** Write the active session, conversation first, and update its entry. */
 static bool save_active(Zist_Sessions *sessions)
 {
-    if (!sessions->active[0] || !sessions->project || !sessions->flow) return false;
+    if (!sessions->active[0] || !sessions->project) return false;
     int64_t now = (int64_t)time(NULL);
     const char *status = status_id(sessions->runner);
-    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
-    yyjson_mut_val *root = doc ? yyjson_mut_obj(doc) : NULL;
-    if (root) yyjson_mut_doc_set_root(doc, root);
-    char *conversation = root && zist_runner_save(sessions->runner, doc, root) ? yyjson_mut_write(doc, 0, NULL) : NULL;
-    yyjson_mut_doc_free(doc);
-    doc = conversation ? yyjson_mut_doc_new(NULL) : NULL;
-    root = doc ? yyjson_mut_obj(doc) : NULL;
-    bool ok = root != NULL;
+    yyjson_mut_doc *conversation = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *root = conversation ? yyjson_mut_obj(conversation) : NULL;
+    if (root) yyjson_mut_doc_set_root(conversation, root);
+    bool ok = root && zist_runner_save(sessions->runner, conversation, root);
+    yyjson_mut_doc *summary = ok ? yyjson_mut_doc_new(NULL) : NULL;
+    root = summary ? yyjson_mut_obj(summary) : NULL;
+    char *flows = NULL, *search = NULL;
+    ok = root != NULL;
     if (ok) {
-        yyjson_mut_doc_set_root(doc, root);
-        ok = yyjson_mut_obj_add_uint(doc, root, "version", 2) &&
-             yyjson_mut_obj_add_strcpy(doc, root, "id", sessions->active) &&
-             yyjson_mut_obj_add_strcpy(doc, root, "title", sessions->title ? sessions->title : "Conversation") &&
-             yyjson_mut_obj_add_strcpy(doc, root, "project", sessions->project) &&
-             yyjson_mut_obj_add_strcpy(doc, root, "flow", sessions->flow) &&
-             yyjson_mut_obj_add_int(doc, root, "created", sessions->created) &&
-             yyjson_mut_obj_add_int(doc, root, "updated", now) &&
-             yyjson_mut_obj_add_uint(doc, root, "messages", zist_runner_turn_count(sessions->runner)) &&
-             yyjson_mut_obj_add_str(doc, root, "status", status);
+        yyjson_mut_doc_set_root(summary, root);
+        ok = yyjson_mut_obj_add_uint(summary, root, "version", 2) &&
+             yyjson_mut_obj_add_strcpy(summary, root, "id", sessions->active) &&
+             yyjson_mut_obj_add_strcpy(summary, root, "title", sessions->title ? sessions->title : "Conversation") &&
+             yyjson_mut_obj_add_strcpy(summary, root, "project", sessions->project) &&
+             yyjson_mut_obj_add_int(summary, root, "created", sessions->created) &&
+             yyjson_mut_obj_add_int(summary, root, "updated", now) &&
+             yyjson_mut_obj_add_uint(summary, root, "messages", zist_runner_turn_count(sessions->runner)) &&
+             yyjson_mut_obj_add_str(summary, root, "status", status) &&
+             add_contents(sessions->runner, summary, root, &flows, &search);
     }
-    char *summary = ok ? yyjson_mut_write(doc, 0, NULL) : NULL;
-    yyjson_mut_doc_free(doc);
-    char summary_path[96], conversation_path[96];
-    session_path(sessions->active, false, summary_path, sizeof(summary_path));
-    session_path(sessions->active, true, conversation_path, sizeof(conversation_path));
-    bool saved = summary && zist_project_ensure_directory(&sessions->home, ".zist") &&
+    bool saved = ok && zist_project_ensure_directory(&sessions->home, ".zist") &&
                  zist_project_ensure_directory(&sessions->home, session_folder) &&
-                 zist_project_write_data(&sessions->home, conversation_path, conversation) &&
-                 zist_project_write_data(&sessions->home, summary_path, summary);
-    free(conversation);
-    free(summary);
-    if (!saved) return false;
+                 write_document(sessions, sessions->active, true, conversation) &&
+                 write_document(sessions, sessions->active, false, summary);
+    yyjson_mut_doc_free(conversation);
+    yyjson_mut_doc_free(summary);
+    if (!saved) {
+        free(flows);
+        free(search);
+        return false;
+    }
     sessions->dirty = false;
     sessions->save_due = 0;
     Zist_SessionInfo info = {
         .title = copy_text(sessions->title ? sessions->title : "Conversation"), .project = copy_text(sessions->project),
-        .flow = copy_text(sessions->flow), .created = sessions->created, .updated = now,
+        .flows = flows, .search = search, .created = sessions->created, .updated = now,
         .messages = zist_runner_turn_count(sessions->runner),
         .status = !strcmp(status, "paused") ? ZIST_SESSION_PAUSED : !strcmp(status, "failed") ? ZIST_SESSION_FAILED :
                   ZIST_SESSION_IDLE,
     };
     snprintf(info.id, sizeof(info.id), "%s", sessions->active);
-    if (info.title && info.project && info.flow && store_info(sessions, &info)) emit(sessions, ZIST_SESSIONS_CHANGED);
-    else if (!info.title || !info.project || !info.flow) free_info(&info);
+    if (!info.title || !info.project) free_info(&info);
+    else if (store_info(sessions, &info)) emit(sessions, ZIST_SESSIONS_CHANGED);
     return true;
 }
 
@@ -293,7 +376,7 @@ static void run_event(const Zist_RunEvent *event, void *context)
     if (event->replay) return;
     switch (event->type) {
     case ZIST_RUN_STARTED:
-        if (!sessions->active[0] && sessions->project && sessions->flow) {
+        if (!sessions->active[0] && sessions->project) {
             new_id(sessions, sessions->active, sizeof(sessions->active));
             free(sessions->title);
             sessions->title = title_from(event->text);
@@ -345,63 +428,118 @@ bool zist_sessions_observe(Zist_Sessions *sessions, Zist_SessionsObserver observ
     return observer && ca_dyn_array_push(&sessions->observers, &entry);
 }
 
-bool zist_sessions_set_scope(Zist_Sessions *sessions, const char *project, const char *flow)
+bool zist_sessions_set_project(Zist_Sessions *sessions, const char *project)
 {
-    char *project_copy = copy_text(project), *flow_copy = copy_text(flow);
-    if ((project && !project_copy) || (flow && !flow_copy)) {
-        free(project_copy);
-        free(flow_copy);
-        return false;
-    }
+    char *copy = copy_text(project);
+    if (project && !copy) return false;
     zist_sessions_flush(sessions);
     detach(sessions);
     free(sessions->project);
-    free(sessions->flow);
-    sessions->project = project_copy;
-    sessions->flow = flow_copy;
+    sessions->project = copy;
     rebuild_visible(sessions);
     emit(sessions, ZIST_SESSIONS_CHANGED);
     return true;
 }
 
-/** Rewrite one stored session file with a new title or flow name. */
-static bool rewrite_file(Zist_Sessions *sessions, const char *id, const char *key, const char *value)
+/** Replace a string member when it equals previous. Returns false only when the replacement could not be stored. */
+static bool replace_member(yyjson_mut_doc *doc, yyjson_mut_val *object, const char *key, const char *previous,
+                           const char *name)
 {
-    char path[96];
-    session_path(id, false, path, sizeof(path));
-    yyjson_doc *doc = read_document(sessions, id, false);
+    const char *value = yyjson_mut_get_str(yyjson_mut_obj_get(object, key));
+    if (!value || strcmp(value, previous)) return true;
+    yyjson_mut_obj_remove_key(object, key);
+    return yyjson_mut_obj_add_strcpy(doc, object, key, name);
+}
+
+/** Rename a flow in a stored session's conversation: in its messages and in its agents' sessions. */
+static bool rename_in_conversation(const Zist_Sessions *sessions, const char *id, const char *previous, const char *name)
+{
+    yyjson_doc *doc = read_document(sessions, id, true);
     yyjson_mut_doc *copy = doc ? yyjson_doc_mut_copy(doc, NULL) : NULL;
     yyjson_doc_free(doc);
     yyjson_mut_val *root = copy ? yyjson_mut_doc_get_root(copy) : NULL;
     bool ok = yyjson_mut_is_obj(root);
-    if (ok) {
-        yyjson_mut_obj_remove_key(root, key);
-        ok = yyjson_mut_obj_add_strcpy(copy, root, key, value);
+    static const char *const lists[] = {"turns", "agents"};
+    for (size_t list = 0; ok && list < sizeof(lists) / sizeof(lists[0]); ++list) {
+        size_t index, count;
+        yyjson_mut_val *item;
+        yyjson_mut_arr_foreach(yyjson_mut_obj_get(root, lists[list]), index, count, item) {
+            if (ok) ok = replace_member(copy, item, "flow", previous, name);
+        }
     }
-    char *written = ok ? yyjson_mut_write(copy, 0, NULL) : NULL;
+    ok = ok && write_document(sessions, id, true, copy);
     yyjson_mut_doc_free(copy);
-    bool saved = written && zist_project_write_data(&sessions->home, path, written);
-    free(written);
-    return saved;
+    return ok;
+}
+
+/** Report whether a stored session's summary lists a flow among those its messages ran through. */
+static bool summary_uses_flow(const Zist_Sessions *sessions, const char *id, const char *flow)
+{
+    yyjson_doc *doc = read_document(sessions, id, false);
+    bool found = false;
+    size_t index, count;
+    yyjson_val *item;
+    yyjson_arr_foreach(yyjson_obj_get(yyjson_doc_get_root(doc), "flows"), index, count, item) {
+        const char *value = yyjson_get_str(item);
+        found |= value && !strcmp(value, flow);
+    }
+    yyjson_doc_free(doc);
+    return found;
+}
+
+/**
+ * Rename a flow in a stored session's summary, which lists each flow once.
+ * @return The new flow list joined with ", ", or NULL when it could not be written.
+ */
+static char *rename_in_summary(const Zist_Sessions *sessions, const char *id, const char *previous, const char *name)
+{
+    yyjson_doc *doc = read_document(sessions, id, false);
+    yyjson_mut_doc *copy = doc ? yyjson_doc_mut_copy(doc, NULL) : NULL;
+    yyjson_doc_free(doc);
+    yyjson_mut_val *root = copy ? yyjson_mut_doc_get_root(copy) : NULL;
+    yyjson_mut_val *old = yyjson_mut_is_obj(root) ? yyjson_mut_obj_remove_key(root, "flows") : NULL;
+    yyjson_mut_val *flows = old ? yyjson_mut_obj_add_arr(copy, root, "flows") : NULL;
+    char *joined = copy_text("");
+    size_t length = 0, index, count;
+    bool ok = flows && joined;
+    yyjson_mut_val *item;
+    yyjson_mut_arr_foreach(old, index, count, item) {
+        const char *value = yyjson_mut_get_str(item);
+        if (!ok || !value) continue;
+        bool duplicate = false;
+        size_t added_index, added_count;
+        yyjson_mut_val *added;
+        const char *flow = strcmp(value, previous) ? value : name;
+        yyjson_mut_arr_foreach(flows, added_index, added_count, added) duplicate |= !strcmp(yyjson_mut_get_str(added), flow);
+        if (duplicate) continue;
+        ok = yyjson_mut_arr_add_strcpy(copy, flows, flow) && (!length || append(&joined, &length, ", ", 2)) &&
+             append(&joined, &length, flow, strlen(flow));
+    }
+    ok = ok && write_document(sessions, id, false, copy);
+    yyjson_mut_doc_free(copy);
+    if (!ok) {
+        free(joined);
+        return NULL;
+    }
+    return joined;
 }
 
 void zist_sessions_rename_flow(Zist_Sessions *sessions, const char *previous, const char *name)
 {
-    if (sessions->flow && !strcmp(sessions->flow, previous)) {
-        char *flow = copy_text(name);
-        if (!flow) return;
-        free(sessions->flow);
-        sessions->flow = flow;
-    }
     Zist_SessionInfo *all = sessions->all.data;
     for (size_t i = 0; i < sessions->all.count; ++i) {
-        if (strcmp(all[i].flow, previous) || !rewrite_file(sessions, all[i].id, "flow", name)) continue;
-        char *flow = copy_text(name);
-        if (!flow) continue;
-        free(all[i].flow);
-        all[i].flow = flow;
+        if (!summary_uses_flow(sessions, all[i].id, previous)) continue;
+        bool active = sessions->active[0] && !strcmp(sessions->active, all[i].id);
+        if (!active && !rename_in_conversation(sessions, all[i].id, previous, name)) continue;
+        char *flows = rename_in_summary(sessions, all[i].id, previous, name);
+        if (!flows) continue;
+        free(all[i].flows);
+        all[i].flows = flows;
     }
-    if (sessions->active[0]) sessions->dirty = true;
+    if (sessions->active[0]) {
+        sessions->dirty = true;
+        sessions->save_due = uv_hrtime();
+    }
     rebuild_visible(sessions);
     emit(sessions, ZIST_SESSIONS_CHANGED);
 }
@@ -410,6 +548,31 @@ const Zist_SessionInfo *zist_sessions_list(const Zist_Sessions *sessions, size_t
 {
     *count = sessions->visible.count;
     return sessions->visible.data;
+}
+
+/** Find needle in haystack ignoring ASCII case. */
+static bool contains_word(const char *haystack, const char *needle, size_t length)
+{
+    for (const char *at = haystack; at && *at; ++at) {
+        size_t i = 0;
+        while (i < length && at[i] && tolower((unsigned char)at[i]) == tolower((unsigned char)needle[i])) ++i;
+        if (i == length) return true;
+    }
+    return false;
+}
+
+bool zist_sessions_matches(const Zist_SessionInfo *info, const char *query)
+{
+    const char *word = query ? query : "";
+    while (*(word += strspn(word, " \t\r\n"))) {
+        size_t length = strcspn(word, " \t\r\n");
+        if (!contains_word(info->title, word, length) && !contains_word(info->flows, word, length) &&
+            !contains_word(info->search, word, length)) {
+            return false;
+        }
+        word += length;
+    }
+    return true;
 }
 
 const Zist_SessionInfo *zist_sessions_find(const Zist_Sessions *sessions, const char *id)
@@ -436,15 +599,19 @@ bool zist_sessions_open(Zist_Sessions *sessions, const char *id, const char **er
         return false;
     }
     char *title = copy_text(info->title);
+    char *legacy = *info->flows && !strstr(info->flows, ", ") ? copy_text(info->flows) : NULL;
     int64_t created = info->created ? info->created : (int64_t)time(NULL);
     yyjson_doc *doc = title ? read_document(sessions, id, true) : NULL;
     if (!doc) {
         free(title);
+        free(legacy);
         *error = "This session's conversation file is missing or could not be read.";
         return false;
     }
     zist_sessions_flush(sessions);
     bool loaded = zist_runner_load(sessions->runner, yyjson_doc_get_root(doc), error);
+    if (loaded && legacy) zist_runner_rename_flow(sessions->runner, "", legacy);
+    free(legacy);
     if (loaded) {
         snprintf(sessions->active, sizeof(sessions->active), "%s", id);
         free(sessions->title);
@@ -481,6 +648,22 @@ static char *stored_title(const Zist_Sessions *sessions, const char *id)
     return title;
 }
 
+/** Store a new title in a session's summary file. */
+static bool retitle_summary(const Zist_Sessions *sessions, const char *id, const char *title)
+{
+    yyjson_doc *doc = read_document(sessions, id, false);
+    yyjson_mut_doc *copy = doc ? yyjson_doc_mut_copy(doc, NULL) : NULL;
+    yyjson_doc_free(doc);
+    yyjson_mut_val *root = copy ? yyjson_mut_doc_get_root(copy) : NULL;
+    bool ok = yyjson_mut_is_obj(root);
+    if (ok) {
+        yyjson_mut_obj_remove_key(root, "title");
+        ok = yyjson_mut_obj_add_strcpy(copy, root, "title", title) && write_document(sessions, id, false, copy);
+    }
+    yyjson_mut_doc_free(copy);
+    return ok;
+}
+
 bool zist_sessions_rename(Zist_Sessions *sessions, const char *id, const char *title)
 {
     size_t index = find_index(sessions, id);
@@ -492,8 +675,7 @@ bool zist_sessions_rename(Zist_Sessions *sessions, const char *id, const char *t
     else if (active) named = title_from(zist_runner_first_message(sessions->runner));
     else named = stored_title(sessions, id);
     if (!named) return false;
-    bool saved = active || rewrite_file(sessions, id, "title", named);
-    if (!saved) {
+    if (!active && !retitle_summary(sessions, id, named)) {
         free(named);
         return false;
     }
@@ -520,9 +702,9 @@ bool zist_sessions_remove(Zist_Sessions *sessions, const char *id)
     size_t size = strlen(sessions->home.root) + 128;
     char *path = malloc(size);
     if (!path) return false;
-    for (int conversation = 0; conversation < 2; ++conversation) {
+    for (int file = 0; file < 2; ++file) {
         char relative[96];
-        session_path(id, !conversation, relative, sizeof(relative));
+        session_path(id, file == 0, relative, sizeof(relative));
         snprintf(path, size, "%s/%s", sessions->home.root, relative);
         uv_fs_t request;
         int status = uv_fs_unlink(NULL, &request, path, NULL);
@@ -570,7 +752,6 @@ void zist_sessions_destroy(Zist_Sessions *sessions)
     ca_dyn_array_destroy(&sessions->observers);
     free(sessions->home.root);
     free(sessions->project);
-    free(sessions->flow);
     free(sessions->title);
     free(sessions);
 }

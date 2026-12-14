@@ -9,7 +9,7 @@
 typedef struct Zist_Runner Zist_Runner;
 
 typedef enum {
-    ZIST_RUN_STARTED,          /* text: the user's message, attachments. */
+    ZIST_RUN_STARTED,          /* text: the user's message, title: the flow it runs through, attachments. */
     ZIST_RUN_STEP_STARTED,     /* node, title, provider, iteration. */
     ZIST_RUN_STEP_TEXT,        /* node, text: streamed reply delta. */
     ZIST_RUN_STEP_THINKING,    /* node, text: streamed reasoning delta. */
@@ -73,10 +73,16 @@ bool zist_runner_observe(Zist_Runner *runner, Zist_RunObserver observer, void *c
 /** Use root as the agents' working directory, ending the conversation and any active run. */
 bool zist_runner_set_project(Zist_Runner *runner, const char *root);
 
-/** Use a flow folder for flow-scoped documents. Ends any run and starts a new conversation. */
+/**
+ * Send the next messages through another flow; the folder's name is the flow's name. The conversation continues: the
+ * new flow's agents are told what was said before. A running message is paused and resumes only in its own flow.
+ */
 bool zist_runner_set_flow(Zist_Runner *runner, const char *directory);
 
-/** Follow the same flow to a new folder after a rename, keeping the conversation and any running message. */
+/** Rename a flow throughout the conversation: in its messages, its agents' sessions, and the paused run. */
+void zist_runner_rename_flow(Zist_Runner *runner, const char *previous, const char *current);
+
+/** Follow the active flow to a new folder after a rename, renaming it throughout the conversation. */
 bool zist_runner_move_flow(Zist_Runner *runner, const char *directory);
 
 /** Give agents the project's memory and store the facts they add. The memory is borrowed; NULL turns it off. */
@@ -131,6 +137,17 @@ bool zist_runner_busy(const Zist_Runner *runner);
 
 /** Report whether the runner is idle, processing a message, or paused. */
 Zist_RunPhase zist_runner_phase(const Zist_Runner *runner);
+
+/**
+ * Read one message of the conversation, oldest first.
+ * @param message Receives the message text, borrowed until the conversation changes.
+ * @param flow    Receives the name of the flow the message ran through.
+ * @return false when index is past the last message.
+ */
+bool zist_runner_turn(const Zist_Runner *runner, size_t index, const char **message, const char **flow);
+
+/** Return the flow the current or last run went through, or NULL when there is no run. Resume needs that flow active. */
+const char *zist_runner_run_flow(const Zist_Runner *runner);
 
 /** Return the number of messages in the conversation. */
 size_t zist_runner_turn_count(const Zist_Runner *runner);
