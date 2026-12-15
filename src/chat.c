@@ -213,7 +213,7 @@ struct Zist_Chat {
     const Zist_Settings *settings;
     char *flow_name;
     Ca_Button *flow_chip;
-    Ca_Div *page, *log;
+    Ca_Div *page, *log, *column;
     Ca_TextInput *input;
     Ca_Label *flow;
     Ca_Button *send, *reset, *attach, *history;
@@ -229,8 +229,8 @@ struct Zist_Chat {
     Zist_ImageCache *images;
     Ca_FileBrowser *browser;
     const char *status;
-    bool follow;
-    float followed_y;
+    bool follow, scroll_frame_registered;
+    float previous_scroll_y;
 };
 
 /** Copy a nullable string. */
@@ -1050,10 +1050,11 @@ static void build_log(Ca_Div *div, void *context)
     (void)div;
     Zist_Chat *chat = context;
     if (!chat->turns.count) {
+        chat->column = NULL;
         draw_empty_state(chat);
         return;
     }
-    ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-column"});
+    chat->column = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-column"});
     Turn **turns = chat->turns.data;
     for (size_t i = 0; i < chat->turns.count; ++i) {
         Turn *turn = turns[i];
@@ -1093,6 +1094,37 @@ static void build_log(Ca_Div *div, void *context)
     ca_div_end();
 }
 
+/** Follow the latest output after the window has resolved transcript layout and scroll input. */
+static void follow_transcript(void *context)
+{
+    const float tolerance = 0.5f;
+    Zist_Chat *chat = context;
+    float viewport_y, width, height;
+    ca_div_content_screen_rect(chat->log, NULL, &viewport_y, &width, &height);
+    if (!chat->column || width <= 0.0f || height <= 0.0f) {
+        chat->previous_scroll_y = -1.0f;
+        return;
+    }
+
+    float bottom = fmaxf(0.0f, ca_div_get_layout_height(chat->column) - height);
+    float y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
+    float column_y;
+    ca_div_screen_rect(chat->column, NULL, &column_y, NULL, NULL);
+    if (y >= bottom - tolerance) {
+        chat->follow = true;
+    } else if (chat->previous_scroll_y >= 0.0f && y < fminf(chat->previous_scroll_y, bottom) - tolerance) {
+        chat->follow = false;
+    }
+    if (chat->follow && y < bottom - tolerance) {
+        ca_scroll_to_bottom(chat->window, CHAT_LOG_ID);
+        y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
+    } else if (fabsf(viewport_y - column_y - y) > tolerance) {
+        /* Layout can clamp the offset after placing the column. Apply that clamp before paint. */
+        ca_set_scroll_y(chat->window, CHAT_LOG_ID, y);
+    }
+    chat->previous_scroll_y = y;
+}
+
 /** Translate runner events into transcript changes. */
 static void transcript_event(const Zist_RunEvent *event, void *context)
 {
@@ -1119,8 +1151,6 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
                 free(turn);
             }
         }
-        chat->follow = true;
-        chat->followed_y = -1.0f;
         ca_div_invalidate(chat->log);
         update_composer(chat);
         break;
@@ -1238,8 +1268,6 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         break;
     case ZIST_RUN_RESUMED:
         clear_pause(chat);
-        chat->follow = true;
-        chat->followed_y = -1.0f;
         update_composer(chat);
         break;
     case ZIST_RUN_FINISHED:
@@ -1439,7 +1467,7 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     Zist_Chat *chat = calloc(1, sizeof(*chat));
     if (!chat) return NULL;
     *chat = (Zist_Chat){.window = window, .runner = runner, .workflow = workflow, .settings = settings,
-                        .callbacks = *callbacks};
+                        .callbacks = *callbacks, .follow = true, .previous_scroll_y = -1.0f};
     ca_dyn_array_init(&chat->turns, sizeof(Turn *));
     chat->images = zist_image_cache_create(ca_window_instance(window));
     chat->page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat"});
@@ -1496,6 +1524,8 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
         zist_chat_destroy(chat);
         return NULL;
     }
+    ca_window_set_on_frame(window, follow_transcript, chat);
+    chat->scroll_frame_registered = true;
     update_flow(chat);
     return chat;
 }
@@ -1594,7 +1624,8 @@ void zist_chat_clear(Zist_Chat *chat)
     free_turns(chat);
     if (chat->images) zist_image_cache_clear(chat->images);
     chat->status = NULL;
-    chat->follow = false;
+    chat->follow = true;
+    chat->previous_scroll_y = -1.0f;
     ca_div_invalidate(chat->log);
     update_composer(chat);
     update_flow(chat);
@@ -1648,21 +1679,16 @@ bool zist_chat_tick(Zist_Chat *chat)
             ca_div_invalidate(chat->viewer);
         }
     }
-    bool loading = chat->images && zist_image_cache_tick(chat->images);
-    if (!chat->follow) return loading;
-    float y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
-    if (chat->followed_y >= 0.0f && y < chat->followed_y - 1.0f) {
-        chat->follow = false;
-        return loading;
-    }
-    ca_scroll_to_bottom(chat->window, CHAT_LOG_ID);
-    chat->followed_y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
-    return loading;
+    return chat->images && zist_image_cache_tick(chat->images);
 }
 
 void zist_chat_close(Zist_Chat *chat)
 {
     if (!chat) return;
+    if (chat->scroll_frame_registered) {
+        ca_window_set_on_frame(chat->window, NULL, NULL);
+        chat->scroll_frame_registered = false;
+    }
     ca_file_browser_destroy(chat->browser);
     chat->browser = NULL;
     zist_image_cache_destroy(chat->images);

@@ -71,12 +71,12 @@ void zist_chat_clear(Zist_Chat *chat);
 void zist_chat_workflow_changed(Zist_Chat *chat);
 
 /**
- * Keep the transcript pinned to the newest output while following, and track the viewer's size.
+ * Track the viewer's size and process pending image decodes.
  * @return True while images are still decoding, so the caller keeps frames coming.
  */
 bool zist_chat_tick(Zist_Chat *chat);
 
-/** Release the image textures and the file browser. Call before the Causality instance is destroyed. */
+/** Unregister scroll following and release image textures and the file browser before destroying Causality. */
 void zist_chat_close(Zist_Chat *chat);
 
 /**

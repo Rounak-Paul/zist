@@ -23,7 +23,7 @@
   - Thinking (`ZIST_RUN_STEP_THINKING`) streams into a block that folds to "Thought for Ns" once the agent moves on (per the Reasoning setting); click to open it again. A tool call (`ZIST_RUN_STEP_ACTIVITY`, started then finished by `id`) is one row with its tool, input, and outcome; click for the full input and output. Approvals are Allow/Deny cards while pending and one-line records afterwards ("Auto-approved Bash"). A finished item closes still-running tools and unanswered approvals.
   - Notices and errors appear too.
   - The composer has a multiline input with `on_submit` (a Causality input option): Enter sends and Shift+Enter inserts a newline. Cmd/Ctrl+Enter also sends. Send becomes Stop (pause) while running. The + button saves the session and starts a new conversation (`new_conversation` callback); the history button opens Sessions. A flow summary shows the agents ordered by x position, or errors.
-  - The transcript follows new output until the user scrolls up. It is persisted through sessions and rebuilt from replayed events.
+  - Chat follows new output in the window's post-layout callback so the latest transcript height and scroll input are available before paint. Scrolling up pauses following, and reaching the bottom resumes it. New turns and workflow resumes preserve reading mode. A conversation clear, including the clear before replaying a saved session, resets following.
 - Live-verified on macOS:
   - Claude haiku → Codex chained across two turns, with session continuity, injected instructions, and usage.
   - Approval round-trips for both providers.
