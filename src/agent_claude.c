@@ -22,6 +22,7 @@ typedef struct {
     bool has_quota_snapshot;
     bool usage_report;
     bool thinking_streamed, thinking_seen, thinking_break;
+    bool text_break;  /* A new message or a non-text block came after the last reply text. */
 } ClaudeState;
 
 /** Create a streaming CLI record and return its root object. */
@@ -244,7 +245,7 @@ static bool refresh(Zist_Agent *agent)
 static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
 {
     ClaudeState *state = agent->driver_state;
-    state->thinking_streamed = state->thinking_seen = state->thinking_break = false;
+    state->thinking_streamed = state->thinking_seen = state->thinking_break = state->text_break = false;
     yyjson_mut_val *root;
     yyjson_mut_doc *doc = record("user", &root);
     if (!doc) return false;
@@ -455,6 +456,21 @@ static void emit_thinking(Zist_Agent *agent, const char *text)
     zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_THINKING, .text = text});
 }
 
+/**
+ * Emit a streamed reply delta, separating it by a blank line from text before a tool call, thinking, or an earlier
+ * message. Without it a verdict after progress text would not start its own line, which Decision rules look for.
+ */
+static void emit_reply(Zist_Agent *agent, const char *text)
+{
+    ClaudeState *state = agent->driver_state;
+    if (state->text_break && agent->streamed) {
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = "\n\n"});
+    }
+    state->text_break = false;
+    agent->streamed = true;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+}
+
 /** Decode CLI control replies, streamed text, activity, and end-of-turn usage. */
 static void receive(Zist_Agent *agent, yyjson_val *message)
 {
@@ -499,18 +515,20 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
     const char *id = zist_json_str(message, "session_id");
     if (id) zist_agent_set_session(agent, id);
     if (!strcmp(type, "stream_event")) {
+        ClaudeState *state = agent->driver_state;
         yyjson_val *event = yyjson_obj_get(message, "event");
         const char *kind = zist_json_str(event, "type");
+        if (kind && !strcmp(kind, "message_start")) state->text_break = true;
         if (kind && !strcmp(kind, "content_block_start")) {
             const char *block = zist_json_str(yyjson_obj_get(event, "content_block"), "type");
-            if (block && !strcmp(block, "thinking")) ((ClaudeState *)agent->driver_state)->thinking_break = true;
+            if (block && !strcmp(block, "thinking")) state->thinking_break = true;
+            if (block && strcmp(block, "text")) state->text_break = true;
         }
         yyjson_val *delta = yyjson_obj_get(event, "delta");
         const char *text = zist_json_str(delta, "text");
         const char *thought = zist_json_str(delta, "thinking");
         if (text && *text) {
-            agent->streamed = true;
-            zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
+            emit_reply(agent, text);
         } else if (thought && *thought) {
             emit_thinking(agent, thought);
         }

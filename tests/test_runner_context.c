@@ -1,3 +1,4 @@
+#include "agent_internal.h"
 #include "memory.h"
 #include "runner_internal.h"
 #include "sessions.h"
@@ -499,6 +500,60 @@ static void test_rules(void)
     CHECK(runner_missing_session("No conversation found with session ID: abc"));
 }
 
+/** Collect an agent's reply text the way the runner does. */
+static void capture_reply(const Zist_AgentEvent *event, void *context)
+{
+    char *reply = context;
+    size_t length = strlen(reply);
+    if (event->type == ZIST_AGENT_TEXT) snprintf(reply + length, 512 - length, "%s", event->text);
+}
+
+/** Feed recorded Claude stream events to the driver, without a CLI, and check the assembled reply. */
+static void check_claude_reply(const char *const *events, size_t count, const char *expected)
+{
+    char reply[512] = "", line[512];
+    Zist_Agent agent = {.driver = &zist_claude_driver, .observe = capture_reply, .context = reply, .busy = true};
+    agent.driver_state = calloc(1, 256);  /* Zeroed and larger than the driver's private state. */
+    CHECK(agent.driver_state != NULL);
+    if (!agent.driver_state) return;
+    for (size_t i = 0; i < count; ++i) {
+        snprintf(line, sizeof(line), "{\"type\":\"stream_event\",\"event\":%s}", events[i]);
+        zist_agent_receive_line(line, &agent);
+    }
+    CHECK(!strcmp(reply, expected));
+    free(agent.driver_state);
+}
+
+/** A verdict after progress text starts its own line; deltas of one passage stay joined. */
+static void test_claude_reply(void)
+{
+#define MESSAGE_START "{\"type\":\"message_start\"}"
+#define BLOCK(kind) "{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"" kind "\"}}"
+#define TEXT(value) "{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"" value "\"}}"
+    static const char *const tools[] = {
+        MESSAGE_START, BLOCK("text"), TEXT("Checking "), TEXT("the build."), BLOCK("tool_use"),
+        MESSAGE_START, BLOCK("text"), TEXT("VERDICT: "), TEXT("APPROVED"),
+    };
+    const char *separated = "Checking the build.\n\nVERDICT: APPROVED";
+    check_claude_reply(tools, sizeof(tools) / sizeof(tools[0]), separated);
+    static const char *const thinking[] = {
+        MESSAGE_START, BLOCK("thinking"), BLOCK("text"), TEXT("Checking the build."), BLOCK("thinking"),
+        BLOCK("text"), TEXT("VERDICT: APPROVED"),
+    };
+    check_claude_reply(thinking, sizeof(thinking) / sizeof(thinking[0]), separated);
+    static const char *const adjacent[] = {
+        MESSAGE_START, BLOCK("text"), TEXT("One "), BLOCK("text"), TEXT("sentence."),
+    };
+    check_claude_reply(adjacent, sizeof(adjacent) / sizeof(adjacent[0]), "One sentence.");
+#undef MESSAGE_START
+#undef BLOCK
+#undef TEXT
+
+    Zist_DecisionConfig gate = {.mode = ZIST_DECISION_STARTS_WITH, .pattern = "VERDICT: APPROVED"};
+    CHECK(runner_decision_passes(&gate, separated));
+    CHECK(!runner_decision_passes(&gate, "Checking the build.VERDICT: APPROVED"));
+}
+
 int main(void)
 {
     uv_fs_t request;
@@ -519,6 +574,7 @@ int main(void)
         test_round_trip(runner);
     }
     test_rules();
+    test_claude_reply();
     test_flows();
     zist_runner_destroy(runner);
     test_approval_route("The retro redesign is merged at 73695e0. I switched your checkout to main, "
