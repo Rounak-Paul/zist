@@ -16,7 +16,7 @@ const char zist_graph_inspector_css[] =
     ".zist-insp-head { width: 100%; padding: 10px 12px; gap: 10px; align-items: center; flex-shrink: 0;"
         " background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
     ".zist-insp-glyph { width: 28px; height: 28px; flex-shrink: 0; justify-content: center; align-items: center;"
-        " border-width: 1px; border-color: var(--zist-ink); border-radius: 2px;"
+        " border-width: 1px; border-color: var(--zist-ink); border-radius: 2px; background: var(--zist-raised);"
         " shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
     ".zist-insp-glyph-icon { color: var(--zist-text); font-size: 14px; }"
     ".zist-insp-titles { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 2px; }"
@@ -126,6 +126,7 @@ struct Zist_GraphInspector {
     Zist_Workflow *workflow;
     const Zist_Runner *runner;
     Zist_ModelCatalog *models;
+    const Zist_Palette *palette;
     ModelOption model_options[MODEL_OPTION_LIMIT];
     size_t model_option_count;
     char custom_model[ZIST_NODE_KEY_SIZE];  /* The node whose model is being typed, if any. */
@@ -398,12 +399,12 @@ static void remove_clicked(Ca_Button *button, void *context)
 
 /**
  * Draw the panel header and return its title label.
- * @param background Glyph fill as RGBA; 0 uses the raised control face colour.
+ * @param background Glyph fill as RGBA; 0 keeps the stylesheet's raised control face.
  */
 static Ca_Label *draw_head(const char *icon, uint32_t background, const char *title, const char *subtitle)
 {
     ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-head"});
-    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-glyph", .background = background ? background : 0xFFF1DEFF});
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-insp-glyph", .background = background});
     ca_text(&(Ca_TextDesc){.text = icon, .style = "zist-insp-glyph-icon"});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-insp-titles"});
@@ -595,7 +596,8 @@ static void draw_node_form(Zist_GraphInspector *inspector, Zist_WorkflowNode *no
         snprintf(subtitle, sizeof(subtitle), "%s", node->type->name);
     }
     ca_reconcile_key(node->key);
-    inspector->title = draw_head(kind_icon(node), node->type->accent, zist_workflow_title(node), subtitle);
+    inspector->title = draw_head(kind_icon(node), zist_theme_tint(inspector->palette, node->type->accent),
+                                 zist_workflow_title(node), subtitle);
 
     begin_section("PROPERTIES");
     begin_field("Name");
@@ -863,12 +865,12 @@ void zist_graph_inspector_models_changed(Zist_GraphInspector *inspector, Zist_Ag
 }
 
 Zist_GraphInspector *zist_graph_inspector_mount(Zist_Workflow *workflow, const Zist_Runner *runner,
-                                                Zist_ModelCatalog *models, Zist_InspectorObserver observer,
-                                                void *context)
+                                                Zist_ModelCatalog *models, const Zist_Palette *palette,
+                                                Zist_InspectorObserver observer, void *context)
 {
     Zist_GraphInspector *inspector = calloc(1, sizeof(*inspector));
     if (!inspector) return NULL;
-    *inspector = (Zist_GraphInspector){.workflow = workflow, .runner = runner, .models = models, .observer = observer,
+    *inspector = (Zist_GraphInspector){.workflow = workflow, .runner = runner, .models = models, .palette = palette, .observer = observer,
                                        .context = context};
     ca_dyn_array_init(&inspector->selection, ZIST_NODE_KEY_SIZE);
     ca_dyn_array_init(&inspector->targets, sizeof(Target));
@@ -887,6 +889,14 @@ Zist_GraphInspector *zist_graph_inspector_mount(Zist_Workflow *workflow, const Z
         return NULL;
     }
     return inspector;
+}
+
+void zist_graph_inspector_set_palette(Zist_GraphInspector *inspector, const Zist_Palette *palette)
+{
+    if (!inspector || inspector->palette == palette) return;
+    inspector->palette = palette;
+    ca_div_invalidate(inspector->form);
+    ca_div_invalidate(inspector->details);
 }
 
 Ca_Div *zist_graph_inspector_div(const Zist_GraphInspector *inspector)

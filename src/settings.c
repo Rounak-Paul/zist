@@ -11,11 +11,15 @@ const Zist_SettingRange zist_chat_width_range = {520, 1200, 20}, zist_chat_font_
     zist_paragraph_spacing_range = {4, 28, 2}, zist_doc_width_range = {520, 1400, 20},
     zist_doc_font_range = {12, 22, 1}, zist_doc_line_range = {120, 220, 5};
 
+const int zist_ui_scales[ZIST_UI_SCALE_COUNT] = {100, 110, 120, 130, 150, 175};
+const char *const zist_ui_scale_names[ZIST_UI_SCALE_COUNT] = {"100%", "110%", "120%", "130%", "150%", "175%"};
+
 static const char settings_file[] = ".zist/settings.json";
 
 void zist_settings_defaults(Zist_Settings *settings)
 {
     *settings = (Zist_Settings){
+        .style = ZIST_STYLE_RETRO, .theme = ZIST_THEME_LIGHT, .ui_scale = 120,
         .chat_width = 760, .chat_font = 14, .chat_line = 150, .chat_spacing = 24, .paragraph_spacing = 12,
         .doc_width = 780, .doc_font = 15, .doc_line = 155,
         .thinking = ZIST_THINKING_COLLAPSED, .show_usage = true,
@@ -30,8 +34,20 @@ static int fit(int value, Zist_SettingRange range)
     return range.min + (value - range.min + range.step / 2) / range.step * range.step;
 }
 
+int zist_ui_scale_index(int percent)
+{
+    int best = 0;
+    for (int i = 1; i < ZIST_UI_SCALE_COUNT; ++i) {
+        if (abs(zist_ui_scales[i] - percent) < abs(zist_ui_scales[best] - percent)) best = i;
+    }
+    return best;
+}
+
 void zist_settings_clamp(Zist_Settings *settings)
 {
+    settings->ui_scale = zist_ui_scales[zist_ui_scale_index(settings->ui_scale)];
+    if ((unsigned)settings->style >= ZIST_STYLE_COUNT) settings->style = ZIST_STYLE_RETRO;
+    if ((unsigned)settings->theme >= ZIST_THEME_COUNT) settings->theme = ZIST_THEME_LIGHT;
     settings->chat_width = fit(settings->chat_width, zist_chat_width_range);
     settings->chat_font = fit(settings->chat_font, zist_chat_font_range);
     settings->chat_line = fit(settings->chat_line, zist_chat_line_range);
@@ -57,6 +73,23 @@ static void read_bool(yyjson_val *root, const char *key, bool *value)
     if (yyjson_is_bool(item)) *value = yyjson_get_bool(item);
 }
 
+/**
+ * Read a string member naming one of a set of identifiers, keeping the current value when it is missing or unknown.
+ * @param ids   Identifiers indexed by value.
+ * @param count Number of identifiers.
+ */
+static void read_choice(yyjson_val *root, const char *key, const char *const *ids, int count, int *value)
+{
+    const char *text = yyjson_get_str(yyjson_obj_get(root, key));
+    if (!text) return;
+    for (int i = 0; i < count; ++i) {
+        if (!strcmp(text, ids[i])) {
+            *value = i;
+            return;
+        }
+    }
+}
+
 void zist_settings_load(Zist_Settings *settings)
 {
     zist_settings_defaults(settings);
@@ -66,6 +99,12 @@ void zist_settings_load(Zist_Settings *settings)
     yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
     yyjson_val *root = yyjson_doc_get_root(doc);
     if (yyjson_is_obj(root)) {
+        int style = settings->style, theme = settings->theme;
+        read_choice(root, "style", zist_style_ids, ZIST_STYLE_COUNT, &style);
+        read_choice(root, "theme", zist_theme_ids, ZIST_THEME_COUNT, &theme);
+        settings->style = (Zist_Style)style;
+        settings->theme = (Zist_Theme)theme;
+        read_int(root, "uiScale", &settings->ui_scale);
         read_int(root, "chatWidth", &settings->chat_width);
         read_int(root, "chatFont", &settings->chat_font);
         read_int(root, "chatLine", &settings->chat_line);
@@ -96,7 +135,12 @@ bool zist_settings_save(const Zist_Settings *settings)
     char *json = NULL;
     if (root) {
         yyjson_mut_doc_set_root(doc, root);
+        Zist_Settings valid = *settings;
+        zist_settings_clamp(&valid);
         if (yyjson_mut_obj_add_uint(doc, root, "version", 1) &&
+            yyjson_mut_obj_add_str(doc, root, "style", zist_style_ids[valid.style]) &&
+            yyjson_mut_obj_add_str(doc, root, "theme", zist_theme_ids[valid.theme]) &&
+            yyjson_mut_obj_add_int(doc, root, "uiScale", valid.ui_scale) &&
             yyjson_mut_obj_add_int(doc, root, "chatWidth", settings->chat_width) &&
             yyjson_mut_obj_add_int(doc, root, "chatFont", settings->chat_font) &&
             yyjson_mut_obj_add_int(doc, root, "chatLine", settings->chat_line) &&

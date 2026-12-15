@@ -1,5 +1,7 @@
 #pragma once
 
+#include "theme.h"
+
 #include <causality.h>
 
 typedef struct Zist_AgentPanel Zist_AgentPanel;
@@ -10,8 +12,11 @@ Zist_AgentPanel *zist_agent_panel_create(void);
 /** Locate the installed CLIs and connect to each one for its account, models, and usage. Safe to call again. */
 void zist_agent_panel_start(Zist_AgentPanel *panel);
 
-/** Draw one card per supported CLI in the current builder. Call from a builder owned by zist_agent_panel_set_view. */
-void zist_agent_panel_draw(Zist_AgentPanel *panel);
+/**
+ * Draw one card per supported CLI in the current builder. Call from a builder owned by zist_agent_panel_set_view.
+ * @param palette Colours of the current theme, for the usage meters.
+ */
+void zist_agent_panel_draw(Zist_AgentPanel *panel, const Zist_Palette *palette);
 
 /** Choose the div that is rebuilt whenever a card's state changes. */
 void zist_agent_panel_set_view(Zist_AgentPanel *panel, Ca_Div *view);

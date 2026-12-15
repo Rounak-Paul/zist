@@ -17,7 +17,7 @@ const char zist_file_workspace_css[] =
     ".zist-ws-tab { height: 27px; padding: 0px 6px 0px 4px; gap: 2px; align-items: center; flex-shrink: 0; border-width: 1px; border-color: var(--zist-ink); border-bottom-width: 2px; background: var(--zist-raised); transition: background-color 120ms ease; }"
     ".zist-ws-tab:hover { background: var(--zist-hover); }"
     ".zist-ws-tab.active { height: 29px; background: var(--zist-selected); border-bottom-color: var(--zist-select-ink); }"
-    ".zist-ws-tab-btn { max-width: 168px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; height: 24px; padding: 0px 6px; border-width: 0px; border-radius: 0px; background: transparent; color: var(--zist-ink); font-size: 12px; }"
+    ".zist-ws-tab-btn { max-width: 168px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; height: 24px; padding: 0px 6px; border-width: 0px; border-radius: 0px; background: transparent; color: var(--zist-text); font-size: 12px; }"
     ".zist-ws-tab.active .zist-ws-tab-btn { color: var(--zist-select-ink); font-weight: bold; }"
     ".zist-ws-tab-close { width: 18px; height: 18px; padding: 0px; justify-content: center; border-width: 1px; border-radius: 2px; background: transparent; color: var(--zist-muted); font-size: 11px; }"
     ".zist-ws-tab-close:hover { background: var(--zist-bg); border-color: var(--zist-ink); color: var(--zist-text); }"
@@ -25,7 +25,7 @@ const char zist_file_workspace_css[] =
     ".zist-ws-file { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; overflow: hidden;"
         " background: var(--zist-bg); }"
     ".zist-ws-tools { width: 100%; height: 32px; flex-shrink: 0; padding: 0px 8px 0px 14px; gap: 4px; align-items: center; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
-    ".zist-ws-path { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--zist-ink); }"
+    ".zist-ws-path { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--zist-text); }"
     ".zist-ws-alert { width: 100%; padding: 5px 10px; gap: 6px; align-items: center; border-radius: 0px; border-width: 1px; border-color: var(--zist-ink); border-left-width: 3px; border-left-color: var(--zist-warn); background: var(--zist-warn-soft); }"
     ".zist-ws-alert-text { flex-grow: 1; flex-shrink: 1; min-width: 0px; color: var(--zist-warn); font-size: 12px; }"
     ".zist-ws-header { width: 100%; flex-shrink: 0; }"
@@ -64,6 +64,8 @@ struct Zist_FileWorkspace {
     } pages[ZIST_WORKSPACE_PAGE_LIMIT];
     size_t page_count, page, return_page;
     int style_width, style_font, style_line;
+    Zist_Style theme_style;
+    Zist_Theme theme;
     Zist_WorkspaceFileFn add_file;
     void *add_context;
     Ca_Label *active_tab_label;
@@ -704,6 +706,7 @@ static void document_event(Zist_DocumentEvent event, uint32_t id, const char *te
             zist_document_editor_set_style(workspace->document_editor, workspace->style_width, workspace->style_font,
                                            workspace->style_line);
         }
+        zist_document_editor_set_theme(workspace->document_editor, workspace->theme_style, workspace->theme);
         refresh_editor(workspace);
         return;
     }
@@ -942,6 +945,13 @@ void zist_file_workspace_set_style(Zist_FileWorkspace *workspace, int width, int
     workspace->style_font = font;
     workspace->style_line = line_percent;
     zist_document_editor_set_style(workspace->document_editor, width, font, line_percent);
+}
+
+void zist_file_workspace_set_theme(Zist_FileWorkspace *workspace, Zist_Style style, Zist_Theme theme)
+{
+    workspace->theme_style = style;
+    workspace->theme = theme;
+    zist_document_editor_set_theme(workspace->document_editor, style, theme);
 }
 
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event)

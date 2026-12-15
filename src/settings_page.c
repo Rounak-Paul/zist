@@ -12,7 +12,7 @@
 const char zist_settings_page_css[] =
     ".zist-set { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-bg); }"
     ".zist-set-nav { width: 132px; height: 100%; flex-shrink: 0; padding: 0px 0px 6px; gap: 4px; overflow-y: auto; background: var(--zist-surface); border-width: 0px; border-right-width: 2px; border-right-color: var(--zist-ink); }"
-    ".zist-set-nav-title { width: 100%; padding: 8px 12px; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); color: var(--zist-ink); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+    ".zist-set-nav-title { width: 100%; padding: 8px 12px; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); color: var(--zist-text); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
     ".zist-set-nav-item { width: 100%; height: 30px; padding: 0px 12px; gap: 10px; align-items: center; justify-content: start; border-width: 0px; border-left-width: 3px; border-left-color: transparent; border-bottom-width: 1px; border-bottom-color: var(--zist-ink); border-radius: 0px; background: var(--zist-raised); color: var(--zist-dim); font-size: 13px; }"
     ".zist-set-nav-item:hover { background: var(--zist-hover); color: var(--zist-text); }"
     ".zist-set-nav-item.active { background: var(--zist-selected); border-left-color: var(--zist-select-ink); color: var(--zist-select-ink); }"
@@ -30,6 +30,11 @@ const char zist_settings_page_css[] =
     ".zist-set-control { flex-shrink: 0; gap: 6px; align-items: center; }"
     ".zist-set-value { width: 50px; flex-shrink: 0; color: var(--zist-dim); font-size: 12px; text-align: right; }"
     ".zist-set-switch { width: 34px; height: 18px; flex-shrink: 0; }"
+    ".zist-set-select { width: 140px; height: 26px; padding: 0px 8px; flex-shrink: 0; border-width: 1px; border-color: var(--zist-ink);"
+        " border-radius: 2px; background: var(--zist-field); color: var(--zist-text); font-size: 12px;"
+        " shadow-color: var(--zist-ink); shadow-offset-x: 2px; shadow-offset-y: 2px; shadow-blur: 0px; }"
+    ".zist-set-select:hover { background: var(--zist-bg); }"
+    ".zist-set-select:focus { outline-width: 2px; outline-color: var(--zist-sky); outline-offset: 0px; }"
     ".zist-set-reasoning { width: 100%; padding: 10px; gap: 4px; }"
     ".zist-set-reasoning .zist-set-hint { white-space: normal; }"
     ".zist-set-seg { width: 100%; padding: 2px; gap: 2px; align-items: center; flex-wrap: wrap;"
@@ -50,7 +55,7 @@ const char zist_settings_page_css[] =
         " .zist-set-nav-item:active, .zist-set-seg-btn:active { background: var(--zist-pressed); }"
     ".zist-set-nav-item:focus, .zist-set-seg-btn:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
     ".zist-set-preview-title { width: 100%; padding: 6px 12px; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink);"
-        " color: var(--zist-ink); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
+        " color: var(--zist-text); font-size: 10px; font-weight: bold; letter-spacing: 1px; }"
     ".zist-set-preview-body { width: 100%; padding: 14px 16px; align-items: center; }";
 
 typedef enum { SECTION_APPEARANCE, SECTION_CHAT, SECTION_AGENTS, SECTION_PERMISSIONS, SECTION_COUNT } Section;
@@ -137,6 +142,36 @@ static void toggle_changed(Ca_Toggle *toggle, void *context)
     ca_div_invalidate(row->page->content);
 }
 
+/** Switch the visual style. */
+static void style_selected(Ca_Select *select, void *context)
+{
+    Zist_SettingsPage *page = context;
+    int index = ca_select_get(select);
+    if (index < 0 || index >= ZIST_STYLE_COUNT || (int)page->settings->style == index) return;
+    page->settings->style = (Zist_Style)index;
+    notify(page);
+}
+
+/** Switch between the light and dark theme of the style. */
+static void theme_selected(Ca_Select *select, void *context)
+{
+    Zist_SettingsPage *page = context;
+    int index = ca_select_get(select);
+    if (index < 0 || index >= ZIST_THEME_COUNT || (int)page->settings->theme == index) return;
+    page->settings->theme = (Zist_Theme)index;
+    notify(page);
+}
+
+/** Zoom the whole interface. */
+static void ui_scale_selected(Ca_Select *select, void *context)
+{
+    Zist_SettingsPage *page = context;
+    int index = ca_select_get(select);
+    if (index < 0 || index >= ZIST_UI_SCALE_COUNT || page->settings->ui_scale == zist_ui_scales[index]) return;
+    page->settings->ui_scale = zist_ui_scales[index];
+    notify(page);
+}
+
 /** Choose how reasoning is shown. */
 static void thinking_clicked(Ca_Button *button, void *context)
 {
@@ -171,6 +206,9 @@ static void reset_appearance_clicked(Ca_Button *button, void *context)
     Zist_Settings defaults;
     zist_settings_defaults(&defaults);
     Zist_Settings *settings = page->settings;
+    settings->style = defaults.style;
+    settings->theme = defaults.theme;
+    settings->ui_scale = defaults.ui_scale;
     settings->chat_width = defaults.chat_width;
     settings->chat_font = defaults.chat_font;
     settings->chat_line = defaults.chat_line;
@@ -224,6 +262,23 @@ static void draw_slider(Zist_SettingsPage *page, const char *label, const char *
     end_row();
 }
 
+/**
+ * Draw a row with a dropdown.
+ * @param names     Option labels, indexed by value.
+ * @param count     Number of options.
+ * @param selected  Current value.
+ * @param on_change Called with the page when another option is chosen.
+ */
+static void draw_select(Zist_SettingsPage *page, const char *label, const char *hint, const char *const *names, int count,
+                        int selected, Ca_SelectFn on_change, bool first)
+{
+    begin_row(label, hint, first);
+    ca_reconcile_key(label);
+    ca_select(&(Ca_SelectDesc){.options = names, .option_count = count, .selected = selected, .style = "zist-set-select",
+                               .on_change = on_change, .change_data = page});
+    end_row();
+}
+
 /** Draw a row with an on/off switch. */
 static void draw_toggle(Zist_SettingsPage *page, const char *label, const char *hint, bool *flag, bool first)
 {
@@ -268,7 +323,16 @@ static void draw_preview(Zist_SettingsPage *page)
 static void draw_appearance(Zist_SettingsPage *page)
 {
     Zist_Settings *s = page->settings;
-    draw_heading("Appearance", "How text is laid out in the chat and in Markdown documents. Changes apply as you move a control.");
+    draw_heading("Appearance", "How Zist looks, and how text is laid out in the chat and in Markdown documents. "
+                 "Changes apply as you move a control.");
+    begin_group("INTERFACE");
+    draw_select(page, "Style", "Chrome and controls.", zist_style_names, ZIST_STYLE_COUNT,
+                (int)s->style, style_selected, true);
+    draw_select(page, "Theme", "Light or dark colours.", zist_theme_names, ZIST_THEME_COUNT,
+                (int)s->theme, theme_selected, false);
+    draw_select(page, "Interface size", "Text, icons, and controls.", zist_ui_scale_names, ZIST_UI_SCALE_COUNT,
+                zist_ui_scale_index(s->ui_scale), ui_scale_selected, false);
+    ca_div_end();
     begin_group("CHAT");
     draw_slider(page, "Content width", "Widest the transcript grows.", &s->chat_width,
                 zist_chat_width_range, UNIT_PIXELS, true);
@@ -324,7 +388,8 @@ static void draw_chat(Zist_SettingsPage *page)
 static void build_agents(Ca_Div *div, void *context)
 {
     (void)div;
-    zist_agent_panel_draw(((Zist_SettingsPage *)context)->agents);
+    Zist_SettingsPage *page = context;
+    zist_agent_panel_draw(page->agents, zist_theme_palette(page->settings->style, page->settings->theme));
 }
 
 /** Draw the Agents section. */

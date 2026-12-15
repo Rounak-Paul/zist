@@ -146,6 +146,15 @@ void zist_document_editor_set_style(Zist_DocumentEditor *editor, int width, int 
     ca_webview_eval(editor->view, script, NULL, NULL);
 }
 
+void zist_document_editor_set_theme(Zist_DocumentEditor *editor, Zist_Style style, Zist_Theme theme)
+{
+    if (!editor->view || !editor->ready) return;
+    char *script = zist_theme_web_script(style, theme);
+    if (!script) return;
+    ca_webview_eval(editor->view, script, NULL, NULL);
+    free(script);
+}
+
 bool zist_document_editor_open(Zist_DocumentEditor *editor, uint32_t id, const char *filename,
                                const char *text, bool markdown, bool read_only)
 {

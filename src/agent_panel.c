@@ -407,8 +407,8 @@ static void draw_fact(const char *label, const char *text)
     ca_div_end();
 }
 
-/** Draw one plan limit: its name and use, a meter, and when it resets. */
-static void draw_meter(const QuotaRow *row)
+/** Draw one plan limit: its name and use, a meter coloured from the palette, and when it resets. */
+static void draw_meter(const QuotaRow *row, const Zist_Palette *palette)
 {
     char used[48], reset[96] = "", until[32], date[32];
     if (isfinite(row->used)) snprintf(used, sizeof(used), "%.0f%% used", row->used);
@@ -419,7 +419,7 @@ static void draw_meter(const QuotaRow *row)
         snprintf(reset, sizeof(reset), "Resets %s · %s", date, until);
     }
     float fraction = isfinite(row->used) ? (float)fmin(fmax(row->used / 100.0, 0.0), 1.0) : 0.0f;
-    uint32_t color = row->used >= 90.0 ? 0xB03A48FF : row->used >= 70.0 ? 0x8A5D00FF : 0x2F7356FF;
+    uint32_t color = row->used >= 90.0 ? palette->meter_full : row->used >= 70.0 ? palette->meter_warn : palette->meter_ok;
     ca_reconcile_key(row->id);
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-agent-meter"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-agent-meter-head"});
@@ -461,7 +461,7 @@ static void draw_actions(AgentCard *card)
 }
 
 /** Draw one detected CLI: connection, account, models, plan limits, credits, and actions. */
-static void draw_card(AgentCard *card)
+static void draw_card(AgentCard *card, const Zist_Palette *palette)
 {
     bool codex = card->provider == ZIST_PROVIDER_CODEX;
     const char *pill = !card->found ? "Not installed" : card->ready ? "Ready" : card->connecting ? "Connecting…" : "Disconnected";
@@ -493,7 +493,7 @@ static void draw_card(AgentCard *card)
     if (card->models[0]) draw_fact("MODELS", card->models);
     if (card->windows) {
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-agent-meters"});
-        for (const QuotaRow *row = card->windows; row; row = row->next) draw_meter(row);
+        for (const QuotaRow *row = card->windows; row; row = row->next) draw_meter(row, palette);
         ca_div_end();
     } else if (card->ready || card->refreshing) {
         draw_fact("LIMITS", card->refreshing ? "Reading plan limits…" :
@@ -509,9 +509,9 @@ static void draw_card(AgentCard *card)
     ca_div_end();
 }
 
-void zist_agent_panel_draw(Zist_AgentPanel *panel)
+void zist_agent_panel_draw(Zist_AgentPanel *panel, const Zist_Palette *palette)
 {
-    for (AgentCard *card = panel->cards; card; card = card->next) draw_card(card);
+    for (AgentCard *card = panel->cards; card; card = card->next) draw_card(card, palette);
 }
 
 void zist_agent_panel_close(Zist_AgentPanel *panel)

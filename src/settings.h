@@ -1,5 +1,7 @@
 #pragma once
 
+#include "theme.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -8,6 +10,9 @@ typedef enum { ZIST_THINKING_HIDDEN, ZIST_THINKING_COLLAPSED, ZIST_THINKING_EXPA
 
 /** Application preferences, stored in ~/.zist/settings.json. Sizes are logical pixels; line heights are percents. */
 typedef struct {
+    Zist_Style style;        /* Shape of the chrome and controls. */
+    Zist_Theme theme;        /* Light or dark colours of the style. */
+    int ui_scale;            /* Zoom of the whole interface as a percent; one of zist_ui_scales. */
     int chat_width;          /* Widest the chat transcript and composer grow. */
     int chat_font;           /* Chat text size; headings and code follow it. */
     int chat_line;           /* Chat line height as a percent of the text size. */
@@ -30,6 +35,15 @@ typedef struct {
 extern const Zist_SettingRange zist_chat_width_range, zist_chat_font_range, zist_chat_line_range,
     zist_chat_spacing_range, zist_paragraph_spacing_range, zist_doc_width_range, zist_doc_font_range,
     zist_doc_line_range;
+
+enum { ZIST_UI_SCALE_COUNT = 6 };
+
+/** Interface zoom choices as percents, ascending, and their labels. */
+extern const int zist_ui_scales[ZIST_UI_SCALE_COUNT];
+extern const char *const zist_ui_scale_names[ZIST_UI_SCALE_COUNT];
+
+/** Return the index in zist_ui_scales of the choice nearest a percent. */
+int zist_ui_scale_index(int percent);
 
 /** Fill in the factory settings. */
 void zist_settings_defaults(Zist_Settings *settings);

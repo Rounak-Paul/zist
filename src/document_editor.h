@@ -1,5 +1,7 @@
 #pragma once
 
+#include "theme.h"
+
 #include <causality.h>
 #include <stdint.h>
 
@@ -25,6 +27,9 @@ bool zist_document_editor_ready(const Zist_DocumentEditor *editor);
 
 /** Set the text column's width, the text size, and the line height as a percent of it. Applies once the editor is ready. */
 void zist_document_editor_set_style(Zist_DocumentEditor *editor, int width, int font, int line_percent);
+
+/** Colour the editor with a style's light or dark palette. Applies once the editor is ready. */
+void zist_document_editor_set_theme(Zist_DocumentEditor *editor, Zist_Style style, Zist_Theme theme);
 
 /** Open or restore a document, using its filename to choose syntax highlighting. */
 bool zist_document_editor_open(Zist_DocumentEditor *editor, uint32_t id, const char *filename,

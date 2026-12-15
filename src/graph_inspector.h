@@ -2,6 +2,7 @@
 
 #include "model_catalog.h"
 #include "runner.h"
+#include "theme.h"
 #include "workflow.h"
 
 #include <causality.h>
@@ -37,10 +38,11 @@ extern const char zist_graph_inspector_css[];
  * @param workflow Borrowed model the panel edits; it must outlive the panel.
  * @param runner   Borrowed runner whose step states the panel reports.
  * @param models   Borrowed catalog that fills the model dropdown; it must outlive the panel.
+ * @param palette  Borrowed colours of the current theme; see zist_graph_inspector_set_palette.
  */
 Zist_GraphInspector *zist_graph_inspector_mount(Zist_Workflow *workflow, const Zist_Runner *runner,
-                                                Zist_ModelCatalog *models, Zist_InspectorObserver observer,
-                                                void *context);
+                                                Zist_ModelCatalog *models, const Zist_Palette *palette,
+                                                Zist_InspectorObserver observer, void *context);
 
 /** Return the panel's root div, for placement by the page that owns it. */
 Ca_Div *zist_graph_inspector_div(const Zist_GraphInspector *inspector);
@@ -56,6 +58,9 @@ void zist_graph_inspector_models_changed(Zist_GraphInspector *inspector, Zist_Ag
 
 /** Name the flow the overview describes. */
 void zist_graph_inspector_set_flow(Zist_GraphInspector *inspector, const char *name);
+
+/** Repaint with the colours of a new theme. The palette is borrowed and must outlive the panel or the next call. */
+void zist_graph_inspector_set_palette(Zist_GraphInspector *inspector, const Zist_Palette *palette);
 
 /** Follow a change to the model or to run states without recreating the open form's inputs. */
 void zist_graph_inspector_refresh(Zist_GraphInspector *inspector);

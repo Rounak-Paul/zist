@@ -40,7 +40,7 @@ const char zist_navigation_css[] =
     ".zist-nav-row.selected { background: var(--zist-selected); border-left-color: var(--zist-select-ink); }"
     ".zist-nav-chevron { width: 12px; flex-shrink: 0; color: var(--zist-muted); font-size: 11px; }"
     ".zist-nav-icon { width: 16px; flex-shrink: 0; color: var(--zist-muted); font-size: 13px; }"
-    ".zist-nav-icon.folder { color: #b97a12; }"
+    ".zist-nav-icon.folder { color: var(--zist-folder); }"
     ".zist-nav-icon.active { color: var(--zist-accent); font-size: 9px; }"
     ".zist-nav-name { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-dim); font-size: 12px; }"
     ".zist-nav-row.selected .zist-nav-name { color: var(--zist-select-ink); }"

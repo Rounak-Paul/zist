@@ -50,14 +50,14 @@ static const char editor_css[] =
     ".zist-canvas-host { height: 100%; flex-grow: 1; flex-basis: 1px; min-width: 0px; min-height: 0px; overflow: hidden; }"
     ".ca-ng-canvas.zist-canvas { flex-grow: 1; width: 100%; height: 100%; min-height: 0px;"
         " background: var(--zist-bg); overflow: hidden; }"
-    ".ca-ng-grid { background: #f4e7d7; }"
-    ".ca-ng-grid.major { background: #e8d2bd; }"
+    ".ca-ng-grid { background: var(--zist-grid); }"
+    ".ca-ng-grid.major { background: var(--zist-grid-major); }"
     /* Nodes are small windows: ink outline and a hard ink shadow. Run state recolors the border; selection
        swaps the shadow to blue, so the two never hide each other. */
     ".ca-ng-node { background: var(--zist-field); border-color: var(--zist-ink); border-radius: 3px;"
         " shadow-color: var(--zist-ink); shadow-offset-x: 3px; shadow-offset-y: 3px; shadow-blur: 0px; }"
     ".ca-ng-node:hover { border-color: var(--zist-select-ink); }"
-    ".ca-ng-node.selected { border-color: var(--zist-select-ink); shadow-color: #5b8fd1; shadow-offset-x: 5px; shadow-offset-y: 5px; }"
+    ".ca-ng-node.selected { border-color: var(--zist-select-ink); shadow-color: var(--zist-select-glow); shadow-offset-x: 5px; shadow-offset-y: 5px; }"
     ".ca-ng-title { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis;"
         " color: var(--zist-text); font-size: 13px; font-weight: bold; }"
     ".ca-ng-badge { flex-shrink: 0; padding-left: 8px; color: var(--zist-dim); font-size: 10px; font-weight: bold; }"
@@ -68,7 +68,7 @@ static const char editor_css[] =
     ".ca-ng-pin-stub { background: var(--zist-faint); }"
     ".ca-ng-separator { background: var(--zist-ink); }"
     ".ca-ng-link { background: var(--zist-accent); }"
-    ".ca-ng-box { background: rgba(207, 225, 247, 0.35); border-color: var(--zist-select-ink); }"
+    ".ca-ng-box { background: var(--zist-select-box); border-color: var(--zist-select-ink); }"
     ".ca-ng-wire.dimmed { opacity: 0.4; }"
     ".zist-status { width: 100%; height: 24px; flex-shrink: 0; align-items: center; gap: 12px; padding: 0px 12px;"
         " background: var(--zist-surface); border-width: 0px; border-top-width: 2px; border-top-color: var(--zist-ink); overflow: hidden; }"
@@ -403,18 +403,19 @@ static void link_changed(Ca_NodeGraph *graph, const Ca_NgLinkEvent *event, void 
 }
 
 /**
- * Return the border color expressing a node's state in the current or last run. On the cream canvas these are
- * saturated mid tones, so each differs from the default ink outline; running and waiting pulse in brightness.
+ * Return the border color expressing a node's state in the current or last run. Each differs from the default
+ * outline; running and waiting pulse in brightness.
+ * @param pulse 0 to 1, the position in the pulse.
  */
-static uint32_t state_color(Zist_StepState state, float pulse)
+static uint32_t state_color(const Zist_Palette *palette, Zist_StepState state, float pulse)
 {
     switch (state) {
-    case ZIST_STEP_RUNNING: return ca_color(0.12f + 0.20f * pulse, 0.50f + 0.20f * pulse, 0.30f + 0.16f * pulse, 1.0f);
-    case ZIST_STEP_WAITING: return ca_color(0.16f + 0.20f * pulse, 0.38f + 0.20f * pulse, 0.70f + 0.15f * pulse, 1.0f);
-    case ZIST_STEP_BLOCKED: return 0xC98A12FF;
-    case ZIST_STEP_DONE: return 0x2F7356FF;
-    case ZIST_STEP_FAILED: return 0xC0344AFF;
-    case ZIST_STEP_BYPASSED: return 0xB3A6ADFF;
+    case ZIST_STEP_RUNNING: return zist_theme_mix(palette->running[0], palette->running[1], pulse);
+    case ZIST_STEP_WAITING: return zist_theme_mix(palette->waiting[0], palette->waiting[1], pulse);
+    case ZIST_STEP_BLOCKED: return palette->blocked;
+    case ZIST_STEP_DONE: return palette->done;
+    case ZIST_STEP_FAILED: return palette->failed;
+    case ZIST_STEP_BYPASSED: return palette->bypassed;
     default: return 0;
     }
 }
@@ -455,14 +456,15 @@ static void build_canvas(Ca_Div *host, void *context)
         .on_node_select = selection_changed, .select_data = editor,
     });
     float pulse = 0.5f + 0.5f * (float)sin((double)uv_hrtime() / 1e9 * 5.0);
+    const Zist_Palette *palette = zist_theme_palette(editor->settings.style, editor->settings.theme);
 
     const Zist_WorkflowNode *nodes = workflow->nodes.data;
     for (size_t i = 0; i < workflow->nodes.count; ++i) {
         const Zist_WorkflowNode *node = &nodes[i];
         ca_ng_node_begin(graph, &(Ca_NgNodeDesc){
             .key = node->key, .title = zist_workflow_title(node), .x = node->x, .y = node->y,
-            .badge = node_badge(node), .width = NODE_WIDTH, .header_color = node->type->accent,
-            .border_color = state_color(zist_runner_step_state(editor->runner, node->key), pulse),
+            .badge = node_badge(node), .width = NODE_WIDTH, .header_color = zist_theme_tint(palette, node->type->accent),
+            .border_color = state_color(palette, zist_runner_step_state(editor->runner, node->key), pulse),
         });
         for (size_t j = 0; j < node->type->input_count; ++j) {
             ca_ng_input_pin(graph, &(Ca_NgPinDesc){
@@ -484,9 +486,9 @@ static void build_canvas(Ca_Div *host, void *context)
         bool feedback = zist_workflow_is_feedback(workflow, link);
         ca_ng_wire(graph, &(Ca_NgWireDesc){
             .src_node = link->from, .src_pin = link->output, .dst_node = link->to, .dst_pin = link->input,
-            /* Idle wires are dark enough to follow on cream; a running or finished source brightens them. */
-            .color = feedback ? ca_color(0.62f + 0.16f * glow, 0.40f + 0.14f * glow, 0.06f + 0.06f * glow, 1.0f) :
-                                ca_color(0.24f - 0.06f * glow, 0.34f + 0.20f * glow, 0.38f - 0.02f * glow, 1.0f),
+            /* A running or finished source lights its wires. */
+            .color = feedback ? zist_theme_mix(palette->feedback[0], palette->feedback[1], glow) :
+                                zist_theme_mix(palette->wire[0], palette->wire[1], glow),
         });
     }
 
@@ -1055,6 +1057,8 @@ static void apply_settings(Zist_Editor *editor)
     zist_settings_clamp(&editor->settings);
     zist_settings_save(&editor->settings);
     zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+    float scale = (float)editor->settings.ui_scale / 100.0f;
+    if (ca_instance_get_scale(editor->instance) != scale) ca_instance_set_scale(editor->instance, scale);
     Ca_Stylesheet *style = parse_styles(&editor->settings);
     if (style) {
         Ca_Stylesheet *previous = editor->style;
@@ -1065,6 +1069,8 @@ static void apply_settings(Zist_Editor *editor)
     zist_chat_settings_changed(editor->chat);
     zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
                                   editor->settings.doc_line);
+    zist_file_workspace_set_theme(editor->files, editor->settings.style, editor->settings.theme);
+    zist_graph_inspector_set_palette(editor->inspector, zist_theme_palette(editor->settings.style, editor->settings.theme));
     ca_div_invalidate(editor->canvas);
 }
 
@@ -1125,8 +1131,9 @@ static void build_graph_page(Zist_Editor *editor)
     ca_div_begin(&(Ca_DivDesc){.style = "zist-graph-body"});
     editor->canvas = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-canvas-host"});
     ca_div_end();
-    editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, editor->models, inspector_event,
-                                                   editor);
+    editor->inspector = zist_graph_inspector_mount(&editor->workflow, editor->runner, editor->models,
+                                                   zist_theme_palette(editor->settings.style, editor->settings.theme),
+                                                   inspector_event, editor);
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.style = "zist-status"});
     editor->count = ca_text(&(Ca_TextDesc){.text = "", .style = "zist-count"});
@@ -1180,6 +1187,7 @@ static bool build_shell(Zist_Editor *editor)
         if (editor->files) {
             zist_file_workspace_set_style(editor->files, editor->settings.doc_width, editor->settings.doc_font,
                                           editor->settings.doc_line);
+            zist_file_workspace_set_theme(editor->files, editor->settings.style, editor->settings.theme);
         }
     }
     ca_div_end();
@@ -1197,20 +1205,26 @@ static void editor_window_closed(const Ca_Event *event, void *context)
     if (event->window == editor->window) zist_editor_close(editor);
 }
 
-/** Parse the shared stylesheet from every module's rules, theme first. */
+/** Parse the shared stylesheet: the theme first, then every module's rules, then the appearance settings. */
 static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
 {
+    char *theme = zist_theme_css(settings->style, settings->theme);
+    if (!theme) return NULL;
     const char *const sheets[] = {
-        zist_theme_css, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
+        theme, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
         zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
         zist_git_view_css, zist_session_panel_css, zist_memory_page_css,
     };
     char *preferences = zist_settings_css(settings);
-    if (!preferences) return NULL;
+    if (!preferences) {
+        free(theme);
+        return NULL;
+    }
     size_t size = strlen(preferences) + 1;
     for (size_t i = 0; i < sizeof(sheets) / sizeof(sheets[0]); ++i) size += strlen(sheets[i]);
     char *style = malloc(size);
     if (!style) {
+        free(theme);
         free(preferences);
         return NULL;
     }
@@ -1221,6 +1235,7 @@ static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
         end += length;
     }
     strcpy(end, preferences);
+    free(theme);
     free(preferences);
     Ca_Stylesheet *parsed = ca_css_parse(style);
     free(style);
@@ -1235,6 +1250,7 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     editor->window = window;
     zist_workflow_init(&editor->workflow);
     zist_settings_load(&editor->settings);
+    ca_instance_set_scale(instance, (float)editor->settings.ui_scale / 100.0f);
     editor->runner = zist_runner_create();
     if (editor->runner) zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
     editor->style = parse_styles(&editor->settings);

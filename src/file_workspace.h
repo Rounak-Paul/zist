@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dialog.h"
+#include "theme.h"
 
 #include <causality.h>
 #include <stdint.h>
@@ -52,6 +53,9 @@ void zist_file_workspace_show_page(Zist_FileWorkspace *workspace, size_t index);
 
 /** Set the Markdown editor's text width, size, and line height (percent of the size) and apply them to open documents. */
 void zist_file_workspace_set_style(Zist_FileWorkspace *workspace, int width, int font, int line_percent);
+
+/** Colour the Markdown editor with a style's light or dark palette, now and whenever it reloads. */
+void zist_file_workspace_set_theme(Zist_FileWorkspace *workspace, Zist_Style style, Zist_Theme theme);
 
 /** Dispatch central file keyboard shortcuts. */
 void zist_file_workspace_key(Zist_FileWorkspace *workspace, const Ca_Event *event);

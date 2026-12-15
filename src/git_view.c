@@ -61,7 +61,7 @@ const char zist_git_view_css[] =
     ".zist-git-actions { width: 100%; gap: 4px; flex-wrap: wrap; align-items: center; }"
     ".zist-git-page { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px; overflow: hidden; background: var(--zist-bg); }"
     ".zist-git-page-tools { width: 100%; height: 32px; flex-shrink: 0; padding: 0px 8px 0px 14px; gap: 6px; align-items: center; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
-    ".zist-git-page-title { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-ink); font-size: 11px; }"
+    ".zist-git-page-title { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 11px; }"
     ".zist-git-page-body { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; padding: 8px 0px 16px 0px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); overflow-y: auto; overflow-x: auto; }"
     ".zist-git-out { min-width: 100%; padding: 0px 14px; flex-shrink: 0; white-space: pre; color: var(--zist-dim); font-size: 12px; }"
     ".zist-git-out.add { color: var(--zist-accent); background: var(--zist-accent-soft); }"
