@@ -93,6 +93,7 @@ add_executable(zist
     src/agent_panel.c
     src/attachment.c
     src/cli_process.c
+    src/copy_button.c
     src/dialog.c
     src/settings.c
     src/settings_page.c

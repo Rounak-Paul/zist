@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "copy_button.h"
 #include "flow.h"
 #include "image_cache.h"
 #include "markdown.h"
@@ -17,12 +18,12 @@
 const char zist_chat_css[] =
     ".zist-chat { width: 100%; flex-grow: 1; flex-basis: 0px; min-width: 0px; min-height: 0px;"
         " overflow: hidden; background: var(--zist-bg); }"
-    ".zist-chat-log { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 24px 20px 16px 20px; align-items: center; overflow-y: auto; overflow-x: hidden; }"
+    ".zist-chat-log { width: 100%; flex-grow: 1; flex-basis: 1px; min-height: 0px; padding: 24px 20px 16px 20px; align-items: center; overflow-y: auto; overflow-x: hidden; user-select: text; }"
     ".zist-chat-column { width: 100%; max-width: 760px; gap: 24px; flex-shrink: 0; }"
     ".zist-chat-turn { width: 100%; gap: 16px; }"
     ".zist-chat-flow-mark { width: 100%; gap: 8px; align-items: center; color: var(--zist-muted); font-size: 11px; }"
     ".zist-chat-flow-line { height: 1px; flex-grow: 1; background: var(--zist-line); }"
-    ".zist-chat-user-row { width: 100%; padding-left: 72px; justify-content: flex-end; }"
+    ".zist-chat-user-row { width: 100%; padding-left: 72px; gap: 4px; align-items: start; justify-content: flex-end; }"
     ".zist-chat-user { min-width: 0px; flex-shrink: 1; padding: 8px 12px; border-radius: 0px; border-width: 1px; border-color: var(--zist-ink); border-right-width: 3px; border-right-color: var(--zist-select-ink); background: var(--zist-selected); }"
     ".zist-chat-user-text { min-width: 0px; flex-shrink: 1; color: var(--zist-text); font-size: 14px; }"
     ".zist-chat-block { width: 100%; gap: 8px; }"
@@ -60,7 +61,8 @@ const char zist_chat_css[] =
     ".zist-chat-tool-status.running { color: var(--zist-warn); }"
     ".zist-chat-tool-status.failed { color: var(--zist-danger); }"
     ".zist-chat-tool-more { width: 100%; padding: 6px 10px 8px 10px; gap: 6px; border-width: 0px; border-top-width: 1px; border-top-color: var(--zist-line); }"
-    ".zist-chat-tool-label { color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
+    ".zist-chat-tool-caption { width: 100%; height: 20px; align-items: center; }"
+    ".zist-chat-tool-label { flex-grow: 1; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
     ".zist-chat-tool-code { width: 100%; padding: 6px 8px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); color: var(--zist-dim); font-size: 12px; }"
     ".zist-chat-decided { width: 100%; height: 22px; gap: 6px; align-items: center; }"
     ".zist-chat-decided-icon { flex-shrink: 0; color: var(--zist-accent); font-size: 12px; }"
@@ -139,6 +141,8 @@ const char zist_chat_css[] =
     ".zist-chat-viewer-meta { flex-grow: 1; min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
     ".zist-chat-viewer-stage { width: 100%; flex-grow: 1; flex-basis: 0px; min-height: 0px; padding: 0px; justify-content: center; align-items: center; border-width: 0px; border-radius: 0px; background: var(--zist-bg); }"
     ".zist-chat-viewer-note { color: var(--zist-muted); font-size: 12px; }"
+    ".zist-chat-empty, .zist-chat-flow-mark, .zist-chat-provider, .zist-chat-state, .zist-chat-pass, .zist-chat-usage,"
+        " .zist-chat-tool-caption, .zist-chat-media { user-select: none; }"
     ".zist-chat-input:focus { border-color: var(--zist-select-ink); }"
     ".zist-chat-think-head:focus, .zist-chat-tool-head:focus, .zist-chat-chip:focus, .zist-chat-thumb:focus,"
         " .zist-chat-card-remove:focus, .zist-chat-photo:focus, .zist-chat-viewer-stage:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
@@ -198,6 +202,7 @@ typedef struct {
 } Media;
 
 typedef struct {
+    Zist_Chat *chat;
     char *message;
     char flow[ZIST_FLOW_NAME_LIMIT + 1];  /* The flow the message ran through; empty when unknown. */
     Media *media;
@@ -381,7 +386,7 @@ static Segment *add_segment(Item *item, SegmentKind kind)
     Segment *segment = calloc(1, sizeof(*segment));
     if (!segment) return NULL;
     *segment = (Segment){.item = item, .kind = kind, .started = uv_hrtime(), .state = ZIST_STEP_RUNNING,
-                         .markdown = {.open = item->chat->callbacks.open_link, .context = item->chat->callbacks.context}};
+                         .markdown = {.window = item->chat->window, .open = item->chat->callbacks.open_link, .context = item->chat->callbacks.context}};
     if (!ca_dyn_array_push(&item->segments, &segment)) {
         free(segment);
         return NULL;
@@ -578,6 +583,29 @@ static void one_line(const char *text, char *out, size_t size, size_t limit)
     if (text && *text && length + 4 < size) strcpy(out + length, "…");
 }
 
+/** Copy a tool call's whole input from its button. */
+static void copy_tool_input(Ca_Button *button, void *context)
+{
+    Segment *segment = context;
+    zist_copy_text(segment->item->chat->window, button, segment->detail);
+}
+
+/** Copy a segment's whole text, which for a tool call is its output. */
+static void copy_segment(Ca_Button *button, void *context)
+{
+    Segment *segment = context;
+    zist_copy_text(segment->item->chat->window, button, segment->text);
+}
+
+/** Draw the caption over a tool call's input or output, with a button that copies it. */
+static void draw_tool_caption(Segment *segment, const char *label, const char *tooltip, Ca_ClickFn copy)
+{
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-tool-caption"});
+    ca_text(&(Ca_TextDesc){.text = label, .style = "zist-chat-tool-label"});
+    zist_copy_button(tooltip, copy, segment);
+    ca_div_end();
+}
+
 /** Draw a tool call: a one-line header with its input and outcome, and its full input and output when opened. */
 static void draw_tool(Segment *segment)
 {
@@ -599,13 +627,13 @@ static void draw_tool(Segment *segment)
         ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-tool-more"});
         if (segment->detail) {
             char *input = copy_prefix(segment->detail, TOOL_INPUT_LIMIT);
-            ca_text(&(Ca_TextDesc){.text = "INPUT", .style = "zist-chat-tool-label"});
+            draw_tool_caption(segment, "INPUT", "Copy input", copy_tool_input);
             ca_text(&(Ca_TextDesc){.text = input ? input : "", .wrap = true, .style = "zist-chat-tool-code"});
             free(input);
         }
         if (segment->length) {
             char *output = copy_prefix(segment->text, TOOL_OUTPUT_LIMIT);
-            ca_text(&(Ca_TextDesc){.text = failed ? "ERROR" : "OUTPUT", .style = "zist-chat-tool-label"});
+            draw_tool_caption(segment, failed ? "ERROR" : "OUTPUT", failed ? "Copy error" : "Copy output", copy_segment);
             ca_text(&(Ca_TextDesc){.text = output ? output : "", .wrap = true, .style = "zist-chat-tool-code"});
             free(output);
         }
@@ -750,6 +778,50 @@ static void build_segment(Ca_Div *div, void *context)
     }
 }
 
+/** Report whether an agent has replied with any text yet. */
+static bool has_reply(const Item *item)
+{
+    Segment **segments = item->segments.data;
+    for (size_t i = 0; i < item->segments.count; ++i) {
+        if (segments[i]->kind == SEGMENT_TEXT && segments[i]->length) return true;
+    }
+    return false;
+}
+
+/** Copy an agent's reply as the Markdown it wrote, without its reasoning and tool calls. */
+static void copy_reply(Ca_Button *button, void *context)
+{
+    Item *item = context;
+    Segment **segments = item->segments.data;
+    size_t size = 1;
+    for (size_t i = 0; i < item->segments.count; ++i) {
+        if (segments[i]->kind == SEGMENT_TEXT) size += segments[i]->length + 2;
+    }
+    char *reply = malloc(size);
+    if (!reply) return;
+    size_t length = 0;
+    for (size_t i = 0; i < item->segments.count; ++i) {
+        const Segment *segment = segments[i];
+        if (segment->kind != SEGMENT_TEXT || !segment->length) continue;
+        if (length) {
+            memcpy(reply + length, "\n\n", 2);
+            length += 2;
+        }
+        memcpy(reply + length, segment->text, segment->length);
+        length += segment->length;
+    }
+    reply[length] = '\0';
+    zist_copy_text(item->chat->window, button, reply);
+    free(reply);
+}
+
+/** Copy the message that started a turn. */
+static void copy_message(Ca_Button *button, void *context)
+{
+    Turn *turn = context;
+    zist_copy_text(turn->chat->window, button, turn->message);
+}
+
 /** Draw an agent's header, then its reasoning, tool calls, approvals, and reply in the order they happened. */
 static void build_item(Ca_Div *div, void *context)
 {
@@ -794,6 +866,7 @@ static void build_item(Ca_Div *div, void *context)
     char usage[96];
     format_usage(&item->usage, usage, sizeof(usage));
     ca_text(&(Ca_TextDesc){.text = item->chat->settings->show_usage ? usage : "", .style = "zist-chat-usage"});
+    if (has_reply(item)) zist_copy_button("Copy reply", copy_reply, item);
     ca_div_end();
 
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-body"});
@@ -1076,6 +1149,7 @@ static void build_log(Ca_Div *div, void *context)
         if (turn->media_count) draw_turn_media(chat, turn);
         if (*turn->message) {
             ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user-row"});
+            zist_copy_button("Copy message", copy_message, turn);
             ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-user"});
             ca_text(&(Ca_TextDesc){.text = turn->message, .wrap = true, .style = "zist-chat-user-text"});
             ca_div_end();
@@ -1094,7 +1168,10 @@ static void build_log(Ca_Div *div, void *context)
     ca_div_end();
 }
 
-/** Follow the latest output after the window has resolved transcript layout and scroll input. */
+/**
+ * Follow the latest output after the window has resolved transcript layout and scroll input.
+ * Following waits while text is selected, so new output never moves what the user is copying.
+ */
 static void follow_transcript(void *context)
 {
     const float tolerance = 0.5f;
@@ -1115,7 +1192,7 @@ static void follow_transcript(void *context)
     } else if (chat->previous_scroll_y >= 0.0f && y < fminf(chat->previous_scroll_y, bottom) - tolerance) {
         chat->follow = false;
     }
-    if (chat->follow && y < bottom - tolerance) {
+    if (chat->follow && y < bottom - tolerance && !ca_text_selection_active(chat->window)) {
         ca_scroll_to_bottom(chat->window, CHAT_LOG_ID);
         y = ca_get_scroll_y(chat->window, CHAT_LOG_ID);
     } else if (fabsf(viewport_y - column_y - y) > tolerance) {
@@ -1135,6 +1212,7 @@ static void transcript_event(const Zist_RunEvent *event, void *context)
         clear_pause(chat);
         Turn *turn = calloc(1, sizeof(*turn));
         if (turn) {
+            turn->chat = chat;
             ca_dyn_array_init(&turn->items, sizeof(Item *));
             turn->message = copy_text(event->text);
             snprintf(turn->flow, sizeof(turn->flow), "%s", event->title ? event->title : "");
@@ -1461,6 +1539,14 @@ static void flow_chip_clicked(Ca_Button *button, void *context)
     chat->callbacks.open_flows(chat->callbacks.context);
 }
 
+/** Run the transcript menu's Copy or Select all. */
+static void log_menu_selected(int index, void *context)
+{
+    Zist_Chat *chat = context;
+    if (index == 0) ca_text_selection_copy(chat->window);
+    else ca_text_selection_select_all(chat->log);
+}
+
 Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Workflow *workflow,
                            const Zist_Settings *settings, const Zist_ChatCallbacks *callbacks)
 {
@@ -1473,6 +1559,8 @@ Zist_Chat *zist_chat_mount(Ca_Window *window, Zist_Runner *runner, const Zist_Wo
     chat->page = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat"});
     chat->log = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .id = CHAT_LOG_ID,
                                            .style = "zist-chat-log zist-scroll"});
+    ca_context_menu(&(Ca_CtxMenuDesc){.items = (const char *[]){"Copy", "Select all"}, .item_count = 2,
+                                      .on_select = log_menu_selected, .select_data = chat});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-chat-composer"});
     chat->run_bar = ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-runbar", .hidden = true});
@@ -1621,6 +1709,7 @@ void zist_chat_clear(Zist_Chat *chat)
     zist_chat_close_viewer(chat);
     clear_pause(chat);
     chat->run_error = NULL;
+    ca_text_selection_clear(chat->window);
     free_turns(chat);
     if (chat->images) zist_image_cache_clear(chat->images);
     chat->status = NULL;

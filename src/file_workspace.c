@@ -860,7 +860,7 @@ Zist_FileWorkspace *zist_file_workspace_mount(Ca_Instance *instance, Ca_Window *
         return NULL;
     }
     workspace->tabs = tabs;
-    workspace->markdown = (Zist_Markdown){.open = follow_link, .context = workspace};
+    workspace->markdown = (Zist_Markdown){.window = window, .open = follow_link, .context = workspace};
     workspace->files = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-file", .hidden = true});
     workspace->header = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-ws-header"});
     ca_div_end();

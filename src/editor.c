@@ -4,6 +4,7 @@
 
 #include "editor.h"
 #include "chat.h"
+#include "copy_button.h"
 #include "file_workspace.h"
 #include "flow.h"
 #include "dialog.h"
@@ -1212,7 +1213,7 @@ static Ca_Stylesheet *parse_styles(const Zist_Settings *settings)
     if (!theme) return NULL;
     const char *const sheets[] = {
         theme, editor_css, zist_graph_inspector_css, zist_navigation_css, zist_file_workspace_css,
-        zist_markdown_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
+        zist_markdown_css, zist_copy_button_css, zist_chat_css, zist_dialog_css, zist_settings_page_css, zist_agent_panel_css,
         zist_git_view_css, zist_session_panel_css, zist_memory_page_css,
     };
     char *preferences = zist_settings_css(settings);

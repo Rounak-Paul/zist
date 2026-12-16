@@ -1,4 +1,5 @@
 #include "markdown.h"
+#include "copy_button.h"
 
 #include <causality.h>
 #include <entity.h>
@@ -27,13 +28,14 @@ const char zist_markdown_css[] =
     ".zist-md-item { width: 100%; gap: 10px; }"
     ".zist-md-code { width: 100%; padding: 10px 12px; border-width: 1px; border-color: var(--zist-bevel-lo); border-top-color: var(--zist-ink); border-left-color: var(--zist-ink); background: var(--zist-field); }"
     ".zist-md-code-text { width: 100%; font-size: 12px; color: var(--zist-dim); }"
+    ".zist-md-code-copy { position: absolute; top: -6px; right: -8px; background: var(--zist-field); }"
     ".zist-md-rule { width: 100%; height: 1px; background: var(--zist-edge); }"
     ".zist-md-table { width: 100%; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-field); }"
     ".zist-md-row { width: 100%; border-bottom-width: 1px; border-bottom-color: var(--zist-line); }"
     ".zist-md-cell { flex-grow: 1; flex-basis: 1px; min-width: 0px; flex-wrap: wrap;"
         " padding: 6px 9px; }"
     ".zist-md-link { min-width: 0px; flex-shrink: 1; color: var(--zist-select-ink); background: transparent; padding: 0px;"
-        " border-width: 0px; border-radius: 0px; font-size: 14px; text-decoration: underline; }"
+        " border-width: 0px; border-radius: 0px; font-size: 14px; text-decoration: underline; user-select: text; }"
     ".zist-md-link:hover { color: var(--zist-select-ink); background: var(--zist-selected); }"
     ".zist-md-cell.heading { background: var(--zist-title); }"
     ".zist-md-link:focus { outline-width: 2px; outline-color: var(--zist-select-ink); outline-offset: -2px; }"
@@ -44,6 +46,12 @@ struct Zist_MarkdownLink {
     Zist_Markdown *view;
     bool wiki;
     char target[];
+};
+
+struct Zist_MarkdownCode {
+    Zist_MarkdownCode *next;
+    Zist_Markdown *view;
+    char text[];
 };
 
 typedef struct {
@@ -161,8 +169,20 @@ static void open_link(Ca_Button *button, void *context)
     link->view->open(link->target, link->wiki, link->view->context);
 }
 
+/** Copy a code block from its button. */
+static void copy_code(Ca_Button *button, void *context)
+{
+    Zist_MarkdownCode *code = context;
+    zist_copy_text(code->view->window, button, code->text);
+}
+
 void zist_markdown_clear(Zist_Markdown *view)
 {
+    while (view->codes) {
+        Zist_MarkdownCode *code = view->codes;
+        view->codes = code->next;
+        free(code);
+    }
     while (view->links) {
         Zist_MarkdownLink *link = view->links;
         view->links = link->next;
@@ -327,6 +347,21 @@ static int enter_block(MD_BLOCKTYPE type, void *detail, void *context)
     return 0;
 }
 
+/** Add a Copy button over the corner of the code block whose text is accumulated. */
+static void draw_code_copy(MarkdownDraw *draw)
+{
+    if (!draw->view->window || !draw->length) return;
+    Zist_MarkdownCode *code = malloc(sizeof(*code) + draw->length + 1);
+    if (!code) return;
+    *code = (Zist_MarkdownCode){.next = draw->view->codes, .view = draw->view};
+    memcpy(code->text, draw->text, draw->length);
+    code->text[draw->length] = '\0';
+    draw->view->codes = code;
+    ca_div_begin(&(Ca_DivDesc){.style = "zist-md-code-copy"});
+    zist_copy_button("Copy code", copy_code, code);
+    ca_div_end();
+}
+
 /** Finish a block and reset any block-specific text style. */
 static int leave_block(MD_BLOCKTYPE type, void *detail, void *context)
 {
@@ -334,6 +369,7 @@ static int leave_block(MD_BLOCKTYPE type, void *detail, void *context)
     MarkdownDraw *draw = context;
     if (type == MD_BLOCK_CODE) {
         if (draw->length && draw->text[draw->length - 1] == '\n') --draw->length;
+        draw_code_copy(draw);
     }
     flush_text(draw);
     if (type == MD_BLOCK_CODE) draw->in_code = false;
