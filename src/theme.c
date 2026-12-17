@@ -1,5 +1,6 @@
 #include "theme.h"
 
+#include <ca_icons.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,8 @@ static const ThemeVariable retro_variables[] = {
     {"--zist-claude-soft", {"#f9dcc8", "#4a2d1e"}},
     {"--zist-codex", {"#2d5f91", "#8cb8e8"}},
     {"--zist-codex-soft", {"#d6e5f5", "#1f3450"}},
+    {"--zist-cursor", {"#6b3f96", "#c9a6ee"}},
+    {"--zist-cursor-soft", {"#e8dcf5", "#3a2850"}},
     {"--zist-ink", {"#2b2433", "#0e0b11"}},
     {"--zist-desk", {"#f3b98f", "#36272a"}},
     {"--zist-field", {"#ffffff", "#17141b"}},
@@ -264,4 +267,14 @@ void zist_button_set_enabled(Ca_Button *button, const char *style, bool enabled)
     snprintf(classes, sizeof(classes), enabled ? "%s" : "%s disabled", style);
     ca_set_disabled(button, !enabled);
     ca_set_style(button, classes);
+}
+
+const char *zist_provider_icon(Zist_AgentProvider provider)
+{
+    static const char *const icons[ZIST_PROVIDER_COUNT] = {
+        [ZIST_PROVIDER_CLAUDE] = CA_ICON_NF_COD_SPARKLE,
+        [ZIST_PROVIDER_CODEX] = CA_ICON_NF_COD_TERMINAL,
+        [ZIST_PROVIDER_CURSOR] = CA_ICON_NF_MD_CURSOR_DEFAULT,
+    };
+    return icons[(unsigned)provider < ZIST_PROVIDER_COUNT ? provider : ZIST_PROVIDER_CLAUDE];
 }

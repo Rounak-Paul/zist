@@ -231,14 +231,8 @@ static bool set_active(Zist_FlowStore *store, const char *name)
 /** Serialize a new flow wired to the first installed agent, preferring Claude Code. */
 static char *default_document(void)
 {
-    Zist_AgentProvider provider = ZIST_PROVIDER_CLAUDE;
-    Zist_AgentLocation location;
-    if (zist_locate_agent(ZIST_PROVIDER_CLAUDE, &location)) {
-        free(location.executable);
-    } else if (zist_locate_agent(ZIST_PROVIDER_CODEX, &location)) {
-        free(location.executable);
-        provider = ZIST_PROVIDER_CODEX;
-    }
+    Zist_AgentProvider provider = zist_fallback_provider(ZIST_PROVIDER_COUNT);
+    if (provider == ZIST_PROVIDER_COUNT) provider = ZIST_PROVIDER_CLAUDE;
     Zist_Workflow workflow;
     zist_workflow_init(&workflow);
     char *json = zist_workflow_default(&workflow, provider) ? zist_workflow_serialize(&workflow) : NULL;

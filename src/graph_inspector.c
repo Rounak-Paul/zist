@@ -1,4 +1,5 @@
 #include "graph_inspector.h"
+#include "theme.h"
 
 #include <ca_components.h>
 #include <ca_icons.h>
@@ -103,13 +104,16 @@ static const char *const access_notes[] = {
     "Asks in the chat before editing files or running commands.",
     "Edits files freely and asks before running commands.",
 };
+static const char cursor_ask_note[] =
+    "Asks in the chat before running commands. Cursor CLI cannot ask before its own edits, so it changes files only "
+    "through commands you approve. Choose Edit to let it edit directly.";
 #define ACCESS_COUNT (sizeof(access_choices) / sizeof(access_choices[0]))
 
 /** What choosing an entry of the model dropdown does. */
 typedef enum { MODEL_USE, MODEL_CUSTOM, MODEL_RELOAD } ModelAction;
 
 /* The default entry, the listed models, an unlisted current model, Custom, and Reload. */
-enum { MODEL_OPTION_LIMIT = 68 };
+enum { MODEL_OPTION_LIMIT = 132 };
 
 typedef struct {
     ModelAction action;
@@ -162,8 +166,7 @@ static const char *kind_icon(const Zist_WorkflowNode *node)
     case ZIST_NODE_DOCUMENT: return CA_ICON_NF_COD_BOOK;
     case ZIST_NODE_SKILL: return CA_ICON_NF_COD_SPARKLE;
     case ZIST_NODE_CONCAT: return CA_ICON_NF_COD_COMBINE;
-    case ZIST_NODE_AGENT: return node->agent.provider == ZIST_PROVIDER_CODEX ? CA_ICON_NF_COD_TERMINAL :
-                                                                             CA_ICON_NF_COD_SPARKLE;
+    case ZIST_NODE_AGENT: return zist_provider_icon(node->agent.provider);
     case ZIST_NODE_DECISION: return CA_ICON_NF_COD_GIT_COMPARE;
     case ZIST_NODE_LOOP: return CA_ICON_NF_COD_SYNC;
     default: return CA_ICON_NF_COD_CIRCLE_FILLED;
@@ -433,7 +436,7 @@ static void begin_field(const char *label)
 static void draw_model_picker(Zist_GraphInspector *inspector, const Zist_WorkflowNode *node)
 {
     Zist_AgentProvider provider = node->agent.provider;
-    bool codex = provider == ZIST_PROVIDER_CODEX;
+    const Zist_ProviderInfo *info = zist_agent_provider_info(provider);
     Zist_ModelState state = zist_model_catalog_state(inspector->models, provider);
     size_t count;
     const Zist_ModelInfo *models = zist_model_catalog_list(inspector->models, provider, &count);
@@ -454,21 +457,26 @@ static void draw_model_picker(Zist_GraphInspector *inspector, const Zist_Workflo
     if (typing) selected = custom;
     if (state != ZIST_MODELS_LOADING) add_model_option(inspector, labels, "Reload list", MODEL_RELOAD, NULL);
 
-    ca_reconcile_key(codex ? "models-codex" : "models-claude");
+    char key[32];
+    snprintf(key, sizeof(key), "models-%s", info->id);
+    ca_reconcile_key(key);
     ca_select(&(Ca_SelectDesc){.options = labels, .option_count = (int)inspector->model_option_count,
         .selected = (int)selected, .style = "zist-insp-select", .on_change = model_selected, .change_data = inspector});
     if (typing) {
-        ca_reconcile_key(codex ? "model-codex" : "model-claude");
+        snprintf(key, sizeof(key), "model-%s", info->id);
+        ca_reconcile_key(key);
         ca_input(&(Ca_InputDesc){.text = node->agent.model, .placeholder = "Model name", .height = 26,
             .max_length = ZIST_MODEL_SIZE - 1, .style = "zist-input", .on_change = model_changed, .change_data = inspector});
     }
     if (state == ZIST_MODELS_LOADING) {
-        ca_text(&(Ca_TextDesc){.text = codex ? "Reading models from Codex…" : "Reading models from Claude Code…",
-                               .wrap = true, .style = "zist-insp-note"});
+        char note[64];
+        snprintf(note, sizeof(note), "Reading models from %s…", info->product);
+        ca_text(&(Ca_TextDesc){.text = note, .wrap = true, .style = "zist-insp-note"});
     } else if (state == ZIST_MODELS_UNAVAILABLE) {
-        ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
-            .text = codex ? "Codex did not list its models. Sign in and reload, or choose Custom… to type a name."
-                          : "Claude Code did not list its models. Sign in and reload, or choose Custom… to type a name."});
+        char note[128];
+        snprintf(note, sizeof(note), "%s did not list its models. Sign in and reload, or choose Custom… to type a name.",
+                 info->product);
+        ca_text(&(Ca_TextDesc){.text = note, .wrap = true, .style = "zist-insp-note"});
     }
 }
 
@@ -515,7 +523,9 @@ static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_Workflo
         ca_btn_end();
     }
     ca_div_end();
-    ca_text(&(Ca_TextDesc){.text = access_notes[active], .wrap = true, .style = "zist-insp-note"});
+    bool commands_only = node->agent.provider == ZIST_PROVIDER_CURSOR && node->agent.access == ZIST_ACCESS_ASK;
+    ca_text(&(Ca_TextDesc){.text = commands_only ? cursor_ask_note : access_notes[active], .wrap = true,
+                           .style = "zist-insp-note"});
     ca_div_end();
 
     bool asks = node->agent.access != ZIST_ACCESS_READ && node->agent.access != ZIST_ACCESS_NONE;
@@ -540,10 +550,10 @@ static void draw_agent_fields(Zist_GraphInspector *inspector, const Zist_Workflo
     ca_div_end();
 
     begin_field("Usage limit");
-    draw_switch("Continue on the other provider", node->agent.fallback, fallback_changed, inspector);
+    draw_switch("Use another provider", node->agent.fallback, fallback_changed, inspector);
     ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-insp-note",
-        .text = node->agent.fallback ? "When this provider's usage runs out, the step continues on the other one, "
-                                       "which is told the conversation so far." :
+        .text = node->agent.fallback ? "When this provider's usage runs out, the step continues on the next "
+                                       "installed one, which is told the conversation so far." :
                                        "When this provider's usage runs out, the run pauses so you can switch or wait."});
     ca_div_end();
 }

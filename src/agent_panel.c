@@ -16,8 +16,10 @@ const char zist_agent_panel_css[] =
     ".zist-agent-head { width: 100%; padding: 12px 14px; gap: 10px; align-items: center; background: var(--zist-title); border-width: 0px; border-bottom-width: 2px; border-bottom-color: var(--zist-ink); }"
     ".zist-agent-avatar { width: 26px; height: 26px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 2px; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-claude-soft); }"
     ".zist-agent-avatar.codex { background: var(--zist-codex-soft); }"
+    ".zist-agent-avatar.cursor { background: var(--zist-cursor-soft); }"
     ".zist-agent-avatar-icon { color: var(--zist-claude); font-size: 14px; }"
     ".zist-agent-avatar-icon.codex { color: var(--zist-codex); }"
+    ".zist-agent-avatar-icon.cursor { color: var(--zist-cursor); }"
     ".zist-agent-titles { flex-grow: 1; flex-basis: 0px; min-width: 0px; flex-shrink: 1; gap: 2px; }"
     ".zist-agent-name { color: var(--zist-text); font-size: 14px; font-weight: bold; }"
     ".zist-agent-path { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-muted); font-size: 11px; }"
@@ -463,28 +465,28 @@ static void draw_actions(AgentCard *card)
 /** Draw one detected CLI: connection, account, models, plan limits, credits, and actions. */
 static void draw_card(AgentCard *card, const Zist_Palette *palette)
 {
-    bool codex = card->provider == ZIST_PROVIDER_CODEX;
+    const Zist_ProviderInfo *info = zist_agent_provider_info(card->provider);
+    char avatar[48], icon[48];
+    snprintf(avatar, sizeof(avatar), "zist-agent-avatar %s", info->id);
+    snprintf(icon, sizeof(icon), "zist-agent-avatar-icon %s", info->id);
     const char *pill = !card->found ? "Not installed" : card->ready ? "Ready" : card->connecting ? "Connecting…" : "Disconnected";
     const char *pill_style = card->ready ? "zist-agent-pill ready" : card->found && !card->connecting ? "zist-agent-pill bad" :
                              "zist-agent-pill";
-    ca_reconcile_key(zist_agent_provider_name(card->provider));
+    ca_reconcile_key(info->id);
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-agent"});
     ca_div_begin(&(Ca_DivDesc){.style = "zist-agent-head"});
-    ca_div_begin(&(Ca_DivDesc){.style = codex ? "zist-agent-avatar codex" : "zist-agent-avatar"});
-    ca_text(&(Ca_TextDesc){.text = codex ? CA_ICON_NF_COD_TERMINAL : CA_ICON_NF_COD_SPARKLE,
-                           .style = codex ? "zist-agent-avatar-icon codex" : "zist-agent-avatar-icon"});
+    ca_div_begin(&(Ca_DivDesc){.style = avatar});
+    ca_text(&(Ca_TextDesc){.text = zist_provider_icon(card->provider), .style = icon});
     ca_div_end();
     ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-agent-titles"});
-    ca_text(&(Ca_TextDesc){.text = codex ? "Codex" : "Claude Code", .style = "zist-agent-name"});
-    ca_text(&(Ca_TextDesc){.text = card->found ? card->executable : codex ? "codex" : "claude", .style = "zist-agent-path"});
+    ca_text(&(Ca_TextDesc){.text = info->product, .style = "zist-agent-name"});
+    ca_text(&(Ca_TextDesc){.text = card->found ? card->executable : info->command, .style = "zist-agent-path"});
     ca_div_end();
     ca_text(&(Ca_TextDesc){.text = pill, .style = pill_style});
     ca_div_end();
 
     if (!card->found) {
-        ca_text(&(Ca_TextDesc){.text = codex ? "Codex CLI was not found. Install it and sign in with `codex login`." :
-                               "Claude Code was not found. Install it and sign in with `claude`.",
-                               .wrap = true, .style = "zist-agent-missing"});
+        ca_text(&(Ca_TextDesc){.text = info->missing, .wrap = true, .style = "zist-agent-missing"});
         ca_div_end();
         return;
     }

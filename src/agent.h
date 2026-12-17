@@ -89,7 +89,21 @@ typedef struct {
 /** Receive one normalized event on the polling thread. Defer closing the agent until polling returns. */
 typedef void (*Zist_AgentObserver)(const Zist_AgentEvent *event, void *context);
 
-typedef enum { ZIST_PROVIDER_CLAUDE, ZIST_PROVIDER_CODEX, ZIST_PROVIDER_COUNT } Zist_AgentProvider;
+typedef enum {
+    ZIST_PROVIDER_CLAUDE,
+    ZIST_PROVIDER_CODEX,
+    ZIST_PROVIDER_CURSOR,
+    ZIST_PROVIDER_COUNT
+} Zist_AgentProvider;
+
+/** What tells one provider from another wherever it is stored, named, or styled. */
+typedef struct {
+    const char *id;       /* Stored in flow and session files, and the CSS modifier for its colours. */
+    const char *name;     /* Short display name. */
+    const char *product;  /* The CLI's full name. */
+    const char *command;  /* What its CLI is usually called. */
+    const char *missing;  /* Shown when the CLI is not installed. */
+} Zist_ProviderInfo;
 
 /** Tool permissions granted to a session. Requests outside READ are routed to the observer as approvals. */
 typedef enum {
@@ -122,8 +136,14 @@ typedef struct {
     size_t image_count;
 } Zist_AgentInput;
 
+/** Return a provider's identity; an invalid provider reads as Claude. */
+const Zist_ProviderInfo *zist_agent_provider_info(Zist_AgentProvider provider);
+
 /** Return the provider's display name. */
 const char *zist_agent_provider_name(Zist_AgentProvider provider);
+
+/** Return the provider with a stored id, or ZIST_PROVIDER_COUNT when there is none. */
+Zist_AgentProvider zist_agent_provider_find(const char *id);
 
 /** Open the CLI at executable with optional workspace, resume ID and model; start observing events. */
 Zist_Agent *zist_agent_open(const Zist_AgentDriver *driver, const char *executable,

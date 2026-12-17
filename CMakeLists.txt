@@ -89,6 +89,7 @@ add_executable(zist
     src/agent.c
     src/agent_claude.c
     src/agent_codex.c
+    src/agent_cursor.c
     src/agent_discovery.c
     src/agent_panel.c
     src/attachment.c
@@ -176,7 +177,7 @@ if(ZIST_BUILD_TESTS)
 
     # Workflow, memory, and runner tests share the orchestration core; no agent CLI is started.
     set(ZIST_CORE_SOURCES src/workflow.c src/memory.c src/project.c src/agent.c src/agent_claude.c
-        src/agent_codex.c src/agent_discovery.c src/cli_process.c src/attachment.c src/runner.c src/runner_prompt.c
+        src/agent_codex.c src/agent_cursor.c src/agent_discovery.c src/cli_process.c src/attachment.c src/runner.c src/runner_prompt.c
         src/runner_store.c src/sessions.c)
     foreach(test_name workflow_memory runner_context)
         add_executable(zist_${test_name}_tests tests/test_${test_name}.c ${ZIST_CORE_SOURCES})

@@ -55,7 +55,7 @@ static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOpt
                              "--disable", "apps", "--disable", "plugins", "--disable", "memories", NULL};
     char *default_args[] = {(char *)executable, "app-server", "--listen", "stdio://", NULL};
     char **args = options->isolated ? isolated_args : default_args;
-    agent->process = zist_cli_start(executable, args, options->directory,
+    agent->process = zist_cli_start(executable, args, options->directory, NULL,
                                   zist_agent_receive_line, zist_agent_process_ended, agent);
     if (!agent->process) return false;
     yyjson_mut_val *params;
@@ -272,23 +272,6 @@ static const char *activity_label(const char *type)
     return type;
 }
 
-/** Append text to an owned, growing buffer; a NULL buffer on failure. */
-static void buffer_add(char **buffer, size_t *length, const char *text)
-{
-    if (!*buffer && *length == SIZE_MAX) return;
-    size_t size = strlen(text);
-    char *grown = realloc(*buffer, *length + size + 1);
-    if (!grown) {
-        free(*buffer);
-        *buffer = NULL;
-        *length = SIZE_MAX;
-        return;
-    }
-    memcpy(grown + *length, text, size + 1);
-    *buffer = grown;
-    *length += size;
-}
-
 /** Summarize a file change item's paths, or gather its diffs as the output. */
 static char *file_changes(yyjson_val *item, bool diffs)
 {
@@ -300,16 +283,16 @@ static char *file_changes(yyjson_val *item, bool diffs)
         const char *diff = zist_json_str(change, "diff");
         if (!diffs) {
             if (path) {
-                if (length) buffer_add(&text, &length, ", ");
-                buffer_add(&text, &length, path);
+                if (length) zist_agent_append(&text, &length, ", ");
+                zist_agent_append(&text, &length, path);
             }
         } else if (diff && *diff) {
-            if (length) buffer_add(&text, &length, "\n");
+            if (length) zist_agent_append(&text, &length, "\n");
             if (path) {
-                buffer_add(&text, &length, path);
-                buffer_add(&text, &length, "\n");
+                zist_agent_append(&text, &length, path);
+                zist_agent_append(&text, &length, "\n");
             }
-            buffer_add(&text, &length, diff);
+            zist_agent_append(&text, &length, diff);
         }
     }
     return text;

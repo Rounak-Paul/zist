@@ -13,6 +13,27 @@ char *zist_agent_copy(const char *text)
     return copy;
 }
 
+void zist_agent_append_bytes(char **buffer, size_t *length, const char *text, size_t size)
+{
+    if (!*buffer && *length == SIZE_MAX) return;
+    char *grown = realloc(*buffer, *length + size + 1);
+    if (!grown) {
+        free(*buffer);
+        *buffer = NULL;
+        *length = SIZE_MAX;
+        return;
+    }
+    memcpy(grown + *length, text, size);
+    grown[*length + size] = '\0';
+    *buffer = grown;
+    *length += size;
+}
+
+void zist_agent_append(char **buffer, size_t *length, const char *text)
+{
+    zist_agent_append_bytes(buffer, length, text, strlen(text));
+}
+
 const char *zist_json_str(yyjson_val *object, const char *key)
 {
     return yyjson_get_str(yyjson_obj_get(object, key));
@@ -24,9 +45,30 @@ uint64_t zist_json_uint(yyjson_val *object, const char *key)
     return yyjson_is_uint(value) ? yyjson_get_uint(value) : 0;
 }
 
+static const Zist_ProviderInfo providers[ZIST_PROVIDER_COUNT] = {
+    [ZIST_PROVIDER_CLAUDE] = {"claude", "Claude", "Claude Code", "claude",
+                              "Claude Code was not found. Install it and sign in with `claude`."},
+    [ZIST_PROVIDER_CODEX] = {"codex", "Codex", "Codex", "codex",
+                             "Codex CLI was not found. Install it and sign in with `codex login`."},
+    [ZIST_PROVIDER_CURSOR] = {"cursor", "Cursor", "Cursor CLI", "cursor-agent",
+                              "Cursor CLI was not found. Install it and sign in with `agent login`."},
+};
+
+const Zist_ProviderInfo *zist_agent_provider_info(Zist_AgentProvider provider)
+{
+    return &providers[(unsigned)provider < ZIST_PROVIDER_COUNT ? provider : ZIST_PROVIDER_CLAUDE];
+}
+
 const char *zist_agent_provider_name(Zist_AgentProvider provider)
 {
-    return provider == ZIST_PROVIDER_CODEX ? "Codex" : "Claude";
+    return zist_agent_provider_info(provider)->name;
+}
+
+Zist_AgentProvider zist_agent_provider_find(const char *id)
+{
+    int provider = 0;
+    while (provider < ZIST_PROVIDER_COUNT && (!id || strcmp(providers[provider].id, id))) ++provider;
+    return (Zist_AgentProvider)provider;
 }
 
 void zist_agent_emit(Zist_Agent *agent, Zist_AgentEvent event)

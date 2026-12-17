@@ -21,7 +21,6 @@ static const char *const history_ids[] = {"agent", "notice", "decision", "loop",
 static const char *const kind_ids[ZIST_NODE_KIND_COUNT] = {"chat", "document", "skill", "concat", "agent", "decision", "loop"};
 static const char *const state_ids[] = {"none", "pending", "running", "waiting", "blocked", "done", "failed", "skipped",
                                         "bypassed"};
-static const char *const provider_ids[ZIST_PROVIDER_COUNT] = {"claude", "codex"};
 
 /** Find id in a table, or return count when it is absent. */
 static size_t lookup(const char *const *ids, size_t count, const char *id)
@@ -74,7 +73,7 @@ static bool add_usage(yyjson_mut_doc *doc, yyjson_mut_val *object, const Zist_Ag
 static bool add_config(yyjson_mut_doc *doc, yyjson_mut_val *object, const Zist_AgentConfig *config)
 {
     yyjson_mut_val *item = yyjson_mut_obj_add_obj(doc, object, "config");
-    return item && yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[config->provider]) &&
+    return item && yyjson_mut_obj_add_str(doc, item, "provider", zist_agent_provider_info(config->provider)->id) &&
            yyjson_mut_obj_add_int(doc, item, "access", config->access) &&
            yyjson_mut_obj_add_strcpy(doc, item, "model", config->model) &&
            yyjson_mut_obj_add_bool(doc, item, "autoApprove", config->auto_approve) &&
@@ -105,7 +104,7 @@ static bool save_turn(yyjson_mut_doc *doc, yyjson_mut_val *list, const RunnerTur
              yyjson_mut_obj_add_strcpy(doc, item, "key", entry->key) &&
              add_text(doc, item, "title", entry->title, STORED_EXCERPT_LIMIT) &&
              add_text(doc, item, "text", entry->text, limit) && add_text(doc, item, "error", entry->error, limit) &&
-             yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[entry->provider]) &&
+             yyjson_mut_obj_add_str(doc, item, "provider", zist_agent_provider_info(entry->provider)->id) &&
              yyjson_mut_obj_add_str(doc, item, "state", state_ids[entry->state]) &&
              yyjson_mut_obj_add_bool(doc, item, "success", entry->success) &&
              yyjson_mut_obj_add_int(doc, item, "iteration", entry->iteration) &&
@@ -125,12 +124,12 @@ static bool save_sessions(const Zist_Runner *runner, yyjson_mut_doc *doc, yyjson
         yyjson_mut_val *lanes = object ? yyjson_mut_obj_add_arr(doc, object, "lanes") : NULL;
         ok = lanes && yyjson_mut_obj_add_strcpy(doc, object, "key", session->key) &&
              yyjson_mut_obj_add_strcpy(doc, object, "flow", session->flow) &&
-             yyjson_mut_obj_add_str(doc, object, "provider", provider_ids[session->config.provider]);
+             yyjson_mut_obj_add_str(doc, object, "provider", zist_agent_provider_info(session->config.provider)->id);
         for (int provider = 0; ok && provider < ZIST_PROVIDER_COUNT; ++provider) {
             const SessionLane *lane = &session->lanes[provider];
             if (!lane->resume) continue;
             yyjson_mut_val *item = yyjson_mut_arr_add_obj(doc, lanes);
-            ok = item && yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[provider]) &&
+            ok = item && yyjson_mut_obj_add_str(doc, item, "provider", zist_agent_provider_info(provider)->id) &&
                  yyjson_mut_obj_add_strcpy(doc, item, "resume", lane->resume) &&
                  yyjson_mut_obj_add_uint(doc, item, "seen", lane->seen) &&
                  yyjson_mut_obj_add_uint(doc, item, "context", lane->context_hash) &&
@@ -234,8 +233,8 @@ static int read_int(yyjson_val *object, const char *key, int low, int high, int 
 /** Read a provider name, defaulting to Claude. */
 static Zist_AgentProvider read_provider(yyjson_val *object, const char *key)
 {
-    size_t provider = lookup(provider_ids, ZIST_PROVIDER_COUNT, read_str(object, key));
-    return provider < ZIST_PROVIDER_COUNT ? (Zist_AgentProvider)provider : ZIST_PROVIDER_CLAUDE;
+    Zist_AgentProvider provider = zist_agent_provider_find(read_str(object, key));
+    return provider < ZIST_PROVIDER_COUNT ? provider : ZIST_PROVIDER_CLAUDE;
 }
 
 /** Read a step state name, or ZIST_STEP_NONE when unknown. */

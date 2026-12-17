@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 #define ZIST_NODE_KEY_SIZE 24
-#define ZIST_MODEL_SIZE 64
+#define ZIST_MODEL_SIZE 128
 #define ZIST_PATTERN_SIZE 128
 #define ZIST_LOOP_LIMIT 20
 
@@ -42,7 +42,7 @@ typedef struct {
     Zist_AgentProvider provider;
     Zist_AgentAccess access;
     bool auto_approve;  /* Allow the agent's edit and command requests without asking in the chat. */
-    bool fallback;      /* Continue on the other provider when this one's usage limit is reached. */
+    bool fallback;      /* Continue on another installed provider when this one's usage limit is reached. */
     bool share_history; /* Tell the agent what the user and the other agents said in earlier messages. */
     bool use_memory;    /* Give the agent the project's memory and let it add to it. */
     char model[ZIST_MODEL_SIZE];

@@ -6,7 +6,7 @@
 #include <string.h>
 #include <uv.h>
 
-enum { MODEL_LIMIT = 64 };
+enum { MODEL_LIMIT = 128 };
 static const uint64_t load_timeout_ns = 30ULL * 1000000000ULL;
 
 typedef struct {

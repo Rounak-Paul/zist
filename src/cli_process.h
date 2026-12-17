@@ -4,8 +4,18 @@
 
 typedef struct Zist_CliProcess Zist_CliProcess;
 
-/** Start a CLI with argv and working directory; dispatch complete stdout lines and an end event. */
+/** An environment variable set for a CLI on top of Zist's own environment. */
+typedef struct {
+    const char *name;
+    const char *value;
+} Zist_CliVariable;
+
+/**
+ * Start a CLI with argv and working directory; dispatch complete stdout lines and an end event.
+ * variables Added to the inherited environment, ending with a NULL name; NULL adds none.
+ */
 Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *directory,
+                               const Zist_CliVariable *variables,
                                void (*line)(const char *, void *), void (*ended)(int, void *),
                                void *context);
 

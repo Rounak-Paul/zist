@@ -37,6 +37,7 @@ typedef struct {
 static const AgentProvider providers[] = {
     {"Codex", PATH_TEXT("codex"), &zist_codex_driver, ZIST_PROVIDER_CODEX},
     {"Claude Code", PATH_TEXT("claude"), &zist_claude_driver, ZIST_PROVIDER_CLAUDE},
+    {"Cursor CLI", PATH_TEXT("cursor-agent"), &zist_cursor_driver, ZIST_PROVIDER_CURSOR},
 };
 
 /** Check for an executable file at path, following normal OS link resolution. */
@@ -133,6 +134,7 @@ static char *search_user_directories(const PathChar *command)
         {L"USERPROFILE", L"\\.local\\bin"},
         {L"LOCALAPPDATA", L"\\Microsoft\\WinGet\\Links"},
         {L"APPDATA", L"\\npm"},
+        {L"LOCALAPPDATA", L"\\cursor-agent"},
     };
     for (size_t i = 0; i < sizeof(locations) / sizeof(locations[0]); ++i) {
         DWORD size = GetEnvironmentVariableW(locations[i].variable, NULL, 0);
@@ -166,19 +168,43 @@ static char *search_user_directories(const PathChar *command)
 #endif
 }
 
-/** Search PATH, per-user, and platform installation directories for one provider's command. */
-static char *locate(const AgentProvider *provider, const PathChar *path)
+/** Search PATH, per-user, and platform installation directories for one command. */
+static char *locate_command(const PathChar *command, const PathChar *path)
 {
-    char *executable = search_path(path, provider->command);
-    if (!executable) executable = search_user_directories(provider->command);
+    char *executable = search_path(path, command);
+    if (!executable) executable = search_user_directories(command);
 #ifndef _WIN32
     if (!executable) executable = search_path(
 #ifdef __APPLE__
         "/opt/homebrew/bin:/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS:"
 #endif
-        "/usr/local/bin:/usr/bin", provider->command);
+        "/usr/local/bin:/usr/bin", command);
 #endif
     return executable;
+}
+
+/** Report whether an executable belongs to Cursor, going by the folder it is installed in. */
+static bool installed_by_cursor(const char *executable)
+{
+#ifdef _WIN32
+    return strstr(executable, "cursor") != NULL;
+#else
+    char *resolved = realpath(executable, NULL);
+    bool cursor = resolved && strstr(resolved, "cursor");
+    free(resolved);
+    return cursor;
+#endif
+}
+
+/** Find a provider's CLI. Cursor's is also installed as plain `agent`, which counts only when it is Cursor's. */
+static char *locate(const AgentProvider *provider, const PathChar *path)
+{
+    char *executable = locate_command(provider->command, path);
+    if (executable || provider->provider != ZIST_PROVIDER_CURSOR) return executable;
+    executable = locate_command(PATH_TEXT("agent"), path);
+    if (!executable || installed_by_cursor(executable)) return executable;
+    free(executable);
+    return NULL;
 }
 
 /** Visit installed providers, optionally only the requested one, and return the match count. */
@@ -236,4 +262,15 @@ bool zist_locate_agent(Zist_AgentProvider provider, Zist_AgentLocation *location
         if (providers[i].provider == provider) discover(&providers[i], keep_executable, location);
     }
     return location->executable != NULL;
+}
+
+Zist_AgentProvider zist_fallback_provider(Zist_AgentProvider provider)
+{
+    for (int i = 0; i < ZIST_PROVIDER_COUNT; ++i) {
+        Zist_AgentLocation location;
+        if (i == (int)provider || !zist_locate_agent((Zist_AgentProvider)i, &location)) continue;
+        free(location.executable);
+        return (Zist_AgentProvider)i;
+    }
+    return ZIST_PROVIDER_COUNT;
 }

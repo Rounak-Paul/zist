@@ -40,7 +40,6 @@ static const char *const decision_mode_names[ZIST_DECISION_MODE_COUNT] = {
 };
 enum { DEFAULT_LOOP_ITERATIONS = 3 };
 
-static const char *const provider_ids[ZIST_PROVIDER_COUNT] = {"claude", "codex"};
 static const char *const access_ids[ZIST_ACCESS_COUNT] = {"none", "read", "ask", "edit"};
 
 const Zist_NodeType *zist_node_type(Zist_NodeKind kind)
@@ -303,7 +302,7 @@ char *zist_workflow_serialize(const Zist_Workflow *workflow)
              (!node->source_path || node->scope != ZIST_SOURCE_PROJECT ||
               yyjson_mut_obj_add_str(doc, item, "scope", "project"));
         if (ok && node->type->kind == ZIST_NODE_AGENT) {
-            ok = yyjson_mut_obj_add_str(doc, item, "provider", provider_ids[node->agent.provider]) &&
+            ok = yyjson_mut_obj_add_str(doc, item, "provider", zist_agent_provider_info(node->agent.provider)->id) &&
                  yyjson_mut_obj_add_str(doc, item, "access", access_ids[node->agent.access]) &&
                  (!node->agent.model[0] || yyjson_mut_obj_add_str(doc, item, "model", node->agent.model)) &&
                  (!node->agent.auto_approve || yyjson_mut_obj_add_bool(doc, item, "auto_approve", true)) &&
@@ -432,9 +431,9 @@ bool zist_workflow_parse(Zist_Workflow *workflow, const char *json)
             continue;
         }
         if (kind != ZIST_NODE_AGENT) continue;
-        size_t provider = lookup(provider_ids, ZIST_PROVIDER_COUNT, yyjson_get_str(yyjson_obj_get(item, "provider")));
+        Zist_AgentProvider provider = zist_agent_provider_find(yyjson_get_str(yyjson_obj_get(item, "provider")));
         size_t access = lookup(access_ids, ZIST_ACCESS_COUNT, yyjson_get_str(yyjson_obj_get(item, "access")));
-        if (provider < ZIST_PROVIDER_COUNT) node->agent.provider = (Zist_AgentProvider)provider;
+        if (provider < ZIST_PROVIDER_COUNT) node->agent.provider = provider;
         if (access < ZIST_ACCESS_COUNT) node->agent.access = (Zist_AgentAccess)access;
         const char *model = yyjson_get_str(yyjson_obj_get(item, "model"));
         if (model) snprintf(node->agent.model, sizeof(node->agent.model), "%s", model);

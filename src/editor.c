@@ -109,7 +109,7 @@ static const char *const toolbar_labels[] = {
 };
 static const char *const toolbar_tips[] = {
     "Add the Chat node, where your messages enter the workflow",
-    "Add an agent that answers its Prompt using Claude or Codex",
+    "Add an agent that answers its Prompt using Claude, Codex, or Cursor",
     "Join two texts, such as the user's message and a plan",
     "Send a text down Pass or Fail by a rule, or by asking you",
     "Run the nodes after it again whenever Feedback arrives, a limited number of times",
@@ -424,12 +424,14 @@ static uint32_t state_color(const Zist_Palette *palette, Zist_StepState state, f
 /** Return the short header badge for a node. */
 static const char *node_badge(const Zist_WorkflowNode *node)
 {
+    static const char *const agent_badges[ZIST_PROVIDER_COUNT][2] = {
+        [ZIST_PROVIDER_CLAUDE] = {"CLAUDE", "CLAUDE · AUTO"},
+        [ZIST_PROVIDER_CODEX] = {"CODEX", "CODEX · AUTO"},
+        [ZIST_PROVIDER_CURSOR] = {"CURSOR", "CURSOR · AUTO"},
+    };
     switch (node->type->kind) {
     case ZIST_NODE_AGENT:
-        if (node->agent.auto_approve && node->agent.access != ZIST_ACCESS_READ) {
-            return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX · AUTO" : "CLAUDE · AUTO";
-        }
-        return node->agent.provider == ZIST_PROVIDER_CODEX ? "CODEX" : "CLAUDE";
+        return agent_badges[node->agent.provider][node->agent.auto_approve && node->agent.access != ZIST_ACCESS_READ];
     case ZIST_NODE_DOCUMENT: return "DOC";
     case ZIST_NODE_SKILL: return "SKILL";
     case ZIST_NODE_DECISION: return node->decision.mode == ZIST_DECISION_ASK ? "ASK" : "RULE";

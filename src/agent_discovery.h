@@ -16,3 +16,6 @@ typedef struct {
 
 /** Resolve one provider's installed CLI. Returns false and an empty location when it is not installed. */
 bool zist_locate_agent(Zist_AgentProvider provider, Zist_AgentLocation *location);
+
+/** Return the first installed provider other than the given one, or ZIST_PROVIDER_COUNT when there is none. */
+Zist_AgentProvider zist_fallback_provider(Zist_AgentProvider provider);

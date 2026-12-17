@@ -1,4 +1,5 @@
 #include "chat.h"
+#include "agent_discovery.h"
 #include "copy_button.h"
 #include "flow.h"
 #include "image_cache.h"
@@ -30,8 +31,10 @@ const char zist_chat_css[] =
     ".zist-chat-head { width: 100%; height: 22px; gap: 8px; align-items: center; }"
     ".zist-chat-avatar { width: 20px; height: 20px; flex-shrink: 0; justify-content: center; align-items: center; border-radius: 2px; border-width: 1px; border-color: var(--zist-ink); background: var(--zist-claude-soft); }"
     ".zist-chat-avatar.codex { background: var(--zist-codex-soft); }"
+    ".zist-chat-avatar.cursor { background: var(--zist-cursor-soft); }"
     ".zist-chat-avatar-icon { color: var(--zist-claude); font-size: 12px; }"
     ".zist-chat-avatar-icon.codex { color: var(--zist-codex); }"
+    ".zist-chat-avatar-icon.cursor { color: var(--zist-cursor); }"
     ".zist-chat-title { min-width: 0px; flex-shrink: 1; white-space: nowrap; text-overflow: ellipsis; color: var(--zist-text); font-size: 12px; font-weight: bold; }"
     ".zist-chat-provider { flex-shrink: 0; color: var(--zist-muted); font-size: 10px; letter-spacing: 1px; }"
     ".zist-chat-state { flex-shrink: 0; padding: 0px 5px; border-radius: 2px; border-width: 1px; border-color: var(--zist-accent); font-size: 10px; background: var(--zist-accent-soft); color: var(--zist-accent); }"
@@ -560,8 +563,8 @@ static const char *tool_icon(const char *name)
         {"Bash", CA_ICON_NF_COD_TERMINAL}, {"Command", CA_ICON_NF_COD_TERMINAL},
         {"Read", CA_ICON_NF_COD_FILE}, {"View image", CA_ICON_NF_COD_FILE_MEDIA},
         {"Edit", CA_ICON_NF_COD_EDIT}, {"Write", CA_ICON_NF_COD_EDIT}, {"MultiEdit", CA_ICON_NF_COD_EDIT},
-        {"NotebookEdit", CA_ICON_NF_COD_EDIT}, {"Edit files", CA_ICON_NF_COD_EDIT},
-        {"Grep", CA_ICON_NF_COD_SEARCH}, {"Glob", CA_ICON_NF_COD_SEARCH}, {"LS", CA_ICON_NF_COD_SEARCH},
+        {"NotebookEdit", CA_ICON_NF_COD_EDIT}, {"Edit files", CA_ICON_NF_COD_EDIT}, {"Delete", CA_ICON_NF_COD_TRASH},
+        {"Grep", CA_ICON_NF_COD_SEARCH}, {"Glob", CA_ICON_NF_COD_SEARCH}, {"LS", CA_ICON_NF_COD_SEARCH}, {"Search", CA_ICON_NF_COD_SEARCH},
         {"WebSearch", CA_ICON_NF_COD_SEARCH}, {"Web search", CA_ICON_NF_COD_SEARCH},
         {"WebFetch", CA_ICON_NF_COD_GLOBE}, {"Task", CA_ICON_NF_COD_SPARKLE}, {"Agent", CA_ICON_NF_COD_SPARKLE},
         {"TodoWrite", CA_ICON_NF_COD_CHECKLIST},
@@ -847,11 +850,12 @@ static void build_item(Ca_Div *div, void *context)
     bool running = item->state == ZIST_STEP_RUNNING;
     bool failed = item->state == ZIST_STEP_FAILED;
     bool paused = item->state == ZIST_STEP_BLOCKED;
-    bool codex = item->provider == ZIST_PROVIDER_CODEX;
+    char avatar[48], icon[48];
+    snprintf(avatar, sizeof(avatar), "zist-chat-avatar %s", zist_agent_provider_info(item->provider)->id);
+    snprintf(icon, sizeof(icon), "zist-chat-avatar-icon %s", zist_agent_provider_info(item->provider)->id);
     ca_div_begin(&(Ca_DivDesc){.style = "zist-chat-head"});
-    ca_div_begin(&(Ca_DivDesc){.style = codex ? "zist-chat-avatar codex" : "zist-chat-avatar"});
-    ca_text(&(Ca_TextDesc){.text = codex ? CA_ICON_NF_COD_TERMINAL : CA_ICON_NF_COD_SPARKLE,
-                           .style = codex ? "zist-chat-avatar-icon codex" : "zist-chat-avatar-icon"});
+    ca_div_begin(&(Ca_DivDesc){.style = avatar});
+    ca_text(&(Ca_TextDesc){.text = zist_provider_icon(item->provider), .style = icon});
     ca_div_end();
     ca_text(&(Ca_TextDesc){.text = item->title, .style = "zist-chat-title"});
     ca_text(&(Ca_TextDesc){.text = zist_agent_provider_name(item->provider), .style = "zist-chat-provider"});
@@ -1415,7 +1419,7 @@ static void run_flow_clicked(Ca_Button *button, void *context)
     }
 }
 
-/** Move the agent that paused the run to the other provider, then continue. */
+/** Move the agent that paused the run to another installed provider, then continue. */
 static void switch_clicked(Ca_Button *button, void *context)
 {
     (void)button;
@@ -1423,8 +1427,8 @@ static void switch_clicked(Ca_Button *button, void *context)
     const Zist_WorkflowNode *node = ca_dyn_array_at_const(&chat->workflow->nodes,
                                                           zist_workflow_index(chat->workflow, chat->pause_node));
     if (!node || node->type->kind != ZIST_NODE_AGENT) return;
-    Zist_AgentProvider other = node->agent.provider == ZIST_PROVIDER_CLAUDE ? ZIST_PROVIDER_CODEX : ZIST_PROVIDER_CLAUDE;
-    if (!chat->callbacks.switch_provider(chat->pause_node, other, chat->callbacks.context)) {
+    Zist_AgentProvider other = zist_fallback_provider(node->agent.provider);
+    if (other == ZIST_PROVIDER_COUNT || !chat->callbacks.switch_provider(chat->pause_node, other, chat->callbacks.context)) {
         chat->run_error = "The agent could not be switched.";
         ca_div_invalidate(chat->run_bar);
         return;
@@ -1466,11 +1470,12 @@ static void build_run_bar(Ca_Div *div, void *context)
     }
     const Zist_WorkflowNode *node = paused && chat->pause_node[0] ?
         ca_dyn_array_at_const(&chat->workflow->nodes, zist_workflow_index(chat->workflow, chat->pause_node)) : NULL;
-    if (node && node->type->kind == ZIST_NODE_AGENT) {
+    Zist_AgentProvider other = node && node->type->kind == ZIST_NODE_AGENT ?
+        zist_fallback_provider(node->agent.provider) : ZIST_PROVIDER_COUNT;
+    if (other != ZIST_PROVIDER_COUNT) {
         char label[160];
         snprintf(label, sizeof(label), CA_ICON_NF_COD_ARROW_SWAP "  Continue %s on %s", zist_workflow_title(node),
-                 zist_agent_provider_name(node->agent.provider == ZIST_PROVIDER_CLAUDE ? ZIST_PROVIDER_CODEX :
-                                                                                       ZIST_PROVIDER_CLAUDE));
+                 zist_agent_provider_name(other));
         ca_btn_begin(&(Ca_BtnDesc){.text = label, .style = "zist-button", .on_click = switch_clicked, .click_data = chat});
         ca_btn_end();
     }

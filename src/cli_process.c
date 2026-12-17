@@ -172,13 +172,70 @@ static char *batch_invocation(const char *file, char **argv)
 }
 #endif
 
+/** Report whether two environment variable names match; Windows ignores their case. */
+static bool same_variable(const char *a, const char *b)
+{
+#ifdef _WIN32
+    return _stricmp(a, b) == 0;
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
+/** Release an environment built by merge_environment; NULL is ignored. */
+static void free_environment(char **environment)
+{
+    for (char **entry = environment; entry && *entry; ++entry) free(*entry);
+    free(environment);
+}
+
+/** Append an owned NAME=value entry at the end of an environment. */
+static bool add_variable(char **environment, size_t *count, const char *name, const char *value)
+{
+    size_t name_length = strlen(name), value_size = strlen(value) + 1;
+    char *entry = malloc(name_length + 1 + value_size);
+    if (!entry) return false;
+    memcpy(entry, name, name_length);
+    entry[name_length] = '=';
+    memcpy(entry + name_length + 1, value, value_size);
+    environment[(*count)++] = entry;
+    return true;
+}
+
+/** Copy Zist's environment with variables replacing or extending it, or NULL on failure. */
+static char **merge_environment(const Zist_CliVariable *variables)
+{
+    uv_env_item_t *items;
+    int item_count;
+    if (uv_os_environ(&items, &item_count)) return NULL;
+    size_t added = 0, count = 0;
+    while (variables[added].name) ++added;
+    char **environment = calloc((size_t)item_count + added + 1, sizeof(*environment));
+    bool complete = environment != NULL;
+    for (int i = 0; complete && i < item_count; ++i) {
+        bool replaced = false;
+        for (size_t j = 0; j < added && !replaced; ++j) replaced = same_variable(items[i].name, variables[j].name);
+        if (!replaced) complete = add_variable(environment, &count, items[i].name, items[i].value);
+    }
+    for (size_t i = 0; complete && i < added; ++i) {
+        complete = add_variable(environment, &count, variables[i].name, variables[i].value);
+    }
+    uv_os_free_environ(items, item_count);
+    if (complete) return environment;
+    free_environment(environment);
+    return NULL;
+}
+
 Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *directory,
+                               const Zist_CliVariable *variables,
                                void (*line)(const char *, void *), void (*ended)(int, void *),
                                void *context)
 {
     uv_loop_t *loop = uv_default_loop();
     Zist_CliProcess *process = calloc(1, sizeof(*process));
-    if (!loop || !process) {
+    char **environment = variables ? merge_environment(variables) : NULL;
+    if (!loop || !process || (variables && !environment)) {
+        free_environment(environment);
         free(process);
         return NULL;
     }
@@ -187,12 +244,14 @@ Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *direc
     process->context = context;
 
     if (uv_pipe_init(loop, &process->input, 0)) {
+        free_environment(environment);
         free(process);
         return NULL;
     }
     process->handles = 1;
     process->input.data = process;
     if (uv_pipe_init(loop, &process->output, 0)) {
+        free_environment(environment);
         close_handle((uv_handle_t *)&process->input);
         return NULL;
     }
@@ -206,7 +265,7 @@ Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *direc
         {.flags = UV_IGNORE},
     };
     uv_process_options_t options = {
-        .file = file, .args = argv, .cwd = directory, .exit_cb = child_exited,
+        .file = file, .args = argv, .env = environment, .cwd = directory, .exit_cb = child_exited,
         .stdio_count = 3, .stdio = io,
 #ifdef _WIN32
         .flags = UV_PROCESS_WINDOWS_HIDE,
@@ -230,6 +289,7 @@ Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *direc
             }
         }
         if (!command) {
+            free_environment(environment);
             close_handle((uv_handle_t *)&process->input);
             close_handle((uv_handle_t *)&process->output);
             return NULL;
@@ -241,6 +301,7 @@ Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *direc
     }
 #endif
     int status = uv_spawn(loop, &process->child, &options);
+    free_environment(environment);
 #ifdef _WIN32
     free(command);
 #endif

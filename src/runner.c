@@ -341,22 +341,15 @@ static void send_prompt(Zist_Runner *runner, Step *step)
     step->prompt = NULL;
 }
 
-/** Return the provider an agent falls back to. */
-static Zist_AgentProvider other_provider(Zist_AgentProvider provider)
-{
-    return provider == ZIST_PROVIDER_CLAUDE ? ZIST_PROVIDER_CODEX : ZIST_PROVIDER_CLAUDE;
-}
-
 /**
- * Handle a turn refused for a usage limit: continue on the other provider when the node allows it, otherwise
+ * Handle a turn refused for a usage limit: continue on another installed provider when the node allows it, otherwise
  * stop the step so the user can switch it or wait and resume.
  */
 static void usage_limited(Zist_Runner *runner, Step *step, const char *text)
 {
-    Zist_AgentProvider from = step->config.provider, to = other_provider(from);
-    Zist_AgentLocation location;
-    if (step->config.fallback && !step->switched && zist_locate_agent(to, &location)) {
-        free(location.executable);
+    Zist_AgentProvider from = step->config.provider;
+    Zist_AgentProvider to = step->config.fallback && !step->switched ? zist_fallback_provider(from) : ZIST_PROVIDER_COUNT;
+    if (to != ZIST_PROVIDER_COUNT) {
         step->switched = true;
         step->config.provider = to;
         step->config.model[0] = '\0';
@@ -586,9 +579,7 @@ static void start_agent(Zist_Runner *runner, Step *step)
     if (!session->agent) {
         Zist_AgentLocation location;
         if (!zist_locate_agent(step->config.provider, &location)) {
-            settle(runner, step, ZIST_STEP_FAILED, step->config.provider == ZIST_PROVIDER_CODEX ?
-                   "Codex CLI was not found. Install it and sign in with `codex login`." :
-                   "Claude Code was not found. Install it and sign in with `claude`.");
+            settle(runner, step, ZIST_STEP_FAILED, zist_agent_provider_info(step->config.provider)->missing);
             return;
         }
         session->agent = zist_agent_open(location.driver, location.executable, &(Zist_AgentOptions){

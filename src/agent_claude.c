@@ -101,7 +101,7 @@ static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOpt
         args[count++] = "--model";
         args[count++] = (char *)options->model;
     }
-    agent->process = zist_cli_start(executable, args, options->directory,
+    agent->process = zist_cli_start(executable, args, options->directory, NULL,
                                   zist_agent_receive_line, zist_agent_process_ended, agent);
     return agent->process && control(agent, "initialize");
 }
@@ -235,7 +235,7 @@ static bool refresh(Zist_Agent *agent)
                     "--verbose", "--tools", "", "--strict-mcp-config", "/usage", NULL};
     state->usage_report_seen = false;
     state->usage_result = false;
-    state->usage_process = zist_cli_start(state->executable, args, state->directory,
+    state->usage_process = zist_cli_start(state->executable, args, state->directory, NULL,
                                          usage_line, usage_ended, agent);
     zist_cli_close_input(state->usage_process);
     return state->usage_process != NULL;

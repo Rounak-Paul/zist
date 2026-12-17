@@ -554,6 +554,100 @@ static void test_claude_reply(void)
     CHECK(!runner_decision_passes(&gate, "Checking the build.VERDICT: APPROVED"));
 }
 
+/** Record every event of a Cursor turn as one line of text. */
+static void record_turn(const Zist_AgentEvent *event, void *context)
+{
+    static const char *const names[] = {
+        [ZIST_AGENT_TEXT] = "text", [ZIST_AGENT_THINKING] = "think", [ZIST_AGENT_ACTIVITY] = "tool",
+        [ZIST_AGENT_USAGE] = "usage", [ZIST_AGENT_FINISHED] = "end", [ZIST_AGENT_DISCONNECTED] = NULL,
+    };
+    char *log = context;
+    size_t length = strlen(log);
+    if (event->type >= sizeof(names) / sizeof(names[0]) || !names[event->type]) return;
+    snprintf(log + length, 1024 - length, "%s[%s|%s]%s%s%s;", names[event->type], event->text ? event->text : "",
+             event->detail ? event->detail : "", event->success ? "+" : "", event->error ? "!" : "",
+             event->limited ? "limit" : "");
+}
+
+/** Feed protocol messages to a Cursor turn, without a CLI, and check the events it publishes. */
+static void check_cursor_turn(const char *const *messages, size_t count, const char *expected)
+{
+    char log[1024] = "", line[1024], session[] = "s";
+    Zist_Agent agent = {.driver = &zist_cursor_driver, .observe = record_turn, .context = log, .session = session,
+                        .busy = true};
+    agent.driver_state = calloc(1, 512);  /* Zeroed and larger than the driver's private state. */
+    CHECK(agent.driver_state != NULL);
+    if (!agent.driver_state) return;
+    for (size_t i = 0; i < count; ++i) {
+        bool update = strncmp(messages[i], "{\"id\"", 5) != 0;
+        snprintf(line, sizeof(line), update ?
+                 "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":%s}}" : "%s", messages[i]);
+        zist_agent_receive_line(line, &agent);
+    }
+    if (strcmp(log, expected)) fprintf(stderr, "events: %s\nwanted: %s\n", log, expected);
+    CHECK(!strcmp(log, expected));
+    zist_cursor_driver.dispose(&agent);
+}
+
+/** Cursor turns: passages stay apart, tools are described once, and a refusal written as a reply fails the turn. */
+static void test_cursor_turn(void)
+{
+#define SAY(value) "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"" value "\"}}"
+#define THINK(value) "{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"" value "\"}}"
+#define TOOL(fields) "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\",\"status\":\"pending\"," fields "}"
+#define UPDATE(fields) "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t\"," fields "}"
+#define END(fields) "{\"id\":5,\"result\":{\"stopReason\":" fields "}}"
+#define CHECK_TURN(expected, ...) do { \
+        static const char *const messages[] = {__VA_ARGS__}; \
+        check_cursor_turn(messages, sizeof(messages) / sizeof(messages[0]), expected); \
+    } while (0)
+    CHECK_TURN("think[Plan|];text[Checking |];text[it.|];tool[Command|make];tool[Command|ok\nbad\n]+!;"
+               "think[\n\n|];think[Done|];text[\n\n|];text[VERDICT: |];text[APPROVED|];usage[|];end[end_turn|]+;",
+               THINK("Plan"), SAY("\\n\\nChecking "), SAY("it."),
+               TOOL("\"title\":\"`make`\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"make\"}"),
+               UPDATE("\"status\":\"in_progress\""),
+               UPDATE("\"status\":\"completed\",\"rawOutput\":{\"exitCode\":3,\"stdout\":\"ok\\n\",\"stderr\":\"bad\\n\"}"),
+               THINK("Done"), SAY("\\n"), SAY("VERDICT: "), SAY("APPROVED"),
+               END("\"end_turn\",\"usage\":{\"inputTokens\":1,\"outputTokens\":2}"));
+    CHECK_TURN("tool[Edit files|/a];tool[Edit files|/a\n-two\n+2\n+3\n]+;end[end_turn|]+;",
+               TOOL("\"title\":\"Edit File\",\"kind\":\"edit\",\"rawInput\":{}"),
+               UPDATE("\"title\":\"Edit `/a`\",\"rawInput\":{\"path\":\"/a\"}"),
+               UPDATE("\"status\":\"completed\",\"content\":[{\"type\":\"diff\",\"path\":\"/a\","
+                      "\"oldText\":\"one\\ntwo\\nend\\n\",\"newText\":\"one\\n2\\n3\\nend\\n\"}]"),
+               END("\"end_turn\""));
+    CHECK_TURN("tool[Edit files|/b];tool[Edit files|/b\n+hi\n]+;end[end_turn|]+;",
+               TOOL("\"kind\":\"edit\",\"rawInput\":{\"path\":\"/b\"}"),
+               UPDATE("\"status\":\"completed\",\"content\":[{\"type\":\"diff\",\"path\":\"/b\","
+                      "\"oldText\":\"-- /dev/null\",\"newText\":\"++ b//b\\nhi\"}]"),
+               END("\"end_turn\""));
+    CHECK_TURN("end[Upgrade your plan to continue|]limit;", SAY("\\n\\nUpgrade your plan to continue"), END("\"end_turn\""));
+    CHECK_TURN("text[Hi|];end[Error: offline|];", SAY("Hi"), SAY("\\n\\nError: offline"), END("\"end_turn\""));
+    CHECK_TURN("text[Error: |];text[is a prefix|];end[end_turn|]+;", SAY("\\n\\nError: "), SAY("is a prefix"),
+               END("\"end_turn\""));
+    CHECK_TURN("text[Hi|];end[Cancelled|];", SAY("Hi"), END("\"cancelled\""));
+    CHECK_TURN("end[gone|];", "{\"id\":5,\"error\":{\"code\":-32603,\"message\":\"Internal error\","
+                             "\"data\":{\"details\":\"gone\"}}}");
+    CHECK_TURN("end[lost|];", "{\"id\":5,\"error\":{\"code\":-32602,\"message\":\"Invalid params\","
+                             "\"data\":{\"message\":\"lost\"}}}");
+#undef SAY
+#undef THINK
+#undef TOOL
+#undef UPDATE
+#undef END
+#undef CHECK_TURN
+}
+
+/** Provider ids survive a round trip, and unknown ones are not mistaken for a provider. */
+static void test_providers(void)
+{
+    for (int i = 0; i < ZIST_PROVIDER_COUNT; ++i) {
+        CHECK((int)zist_agent_provider_find(zist_agent_provider_info((Zist_AgentProvider)i)->id) == i);
+    }
+    CHECK(zist_agent_provider_find("gemini") == ZIST_PROVIDER_COUNT);
+    CHECK(zist_agent_provider_find(NULL) == ZIST_PROVIDER_COUNT);
+    CHECK(runner_missing_session("Session 00000000-0000-4000-8000-000000000000 not found"));
+}
+
 int main(void)
 {
     uv_fs_t request;
@@ -575,6 +669,8 @@ int main(void)
     }
     test_rules();
     test_claude_reply();
+    test_cursor_turn();
+    test_providers();
     test_flows();
     zist_runner_destroy(runner);
     test_approval_route("The retro redesign is merged at 73695e0. I switched your checkout to main, "

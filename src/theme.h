@@ -1,5 +1,7 @@
 #pragma once
 
+#include "agent.h"
+
 #include <causality.h>
 #include <stdint.h>
 
@@ -51,6 +53,9 @@ uint32_t zist_theme_mix(uint32_t from, uint32_t to, float amount);
 
 /** Adapt a pastel node accent to the palette's surfaces. */
 uint32_t zist_theme_tint(const Zist_Palette *palette, uint32_t accent);
+
+/** Return the icon that stands for a provider wherever its agents are shown. */
+const char *zist_provider_icon(Zist_AgentProvider provider);
 
 /**
  * Enable or disable a button and restyle it immediately.

@@ -36,6 +36,7 @@ struct Zist_Agent {
 
 extern const Zist_AgentDriver zist_codex_driver;
 extern const Zist_AgentDriver zist_claude_driver;
+extern const Zist_AgentDriver zist_cursor_driver;
 
 /** Receive a CLI stdout record or process exit; passed to the shared transport. */
 void zist_agent_receive_line(const char *line, void *context);
@@ -68,6 +69,10 @@ void zist_agent_finish(Zist_Agent *agent, bool success, const char *message);
 
 /** Return a UTF-8 copy of a nullable string. */
 char *zist_agent_copy(const char *text);
+
+/** Append text, or its first size bytes, to an owned growing buffer. On failure the buffer becomes and stays NULL. */
+void zist_agent_append(char **buffer, size_t *length, const char *text);
+void zist_agent_append_bytes(char **buffer, size_t *length, const char *text, size_t size);
 
 /** Get the string or unsigned integer at an object key. */
 const char *zist_json_str(yyjson_val *object, const char *key);
