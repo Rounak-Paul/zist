@@ -1,7 +1,9 @@
 #include "agent_internal.h"
 #include "attachment.h"
+#include "cursor_usage.h"
 #include "project.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +33,7 @@ typedef struct {
     Zist_CliProcess *about;  /* Reads the account, when the usage report was requested. */
     char *account;
     size_t account_length;
+    Zist_CursorUsageReader *usage;  /* Reads the plan limits once the account is known. */
     Call *calls;
     char *refusal;           /* Text that ends a turn the service refused, held until the turn's end proves it. */
     bool separate, thinking_seen, thinking_break;
@@ -39,6 +42,7 @@ typedef struct {
 enum { INITIALIZE = 1, SESSION, MODE, MODEL, PROMPT };
 
 static const char config_file[] = "cli-config.json";
+static const char switch_file[] = "grok-switch-opt-out.json";
 static const char session_folder[] = "acp-sessions";
 static const char automatic_model[] = "default[]";
 
@@ -139,15 +143,19 @@ static bool same_permissions(const char *stored, yyjson_mut_doc *expected)
     return same;
 }
 
-/** Create the access level's folder under the home folder and make its configuration enforce that level. */
+/**
+ * Create the access level's folder under the home folder and make its configuration enforce that level. The folder
+ * also opts out of the CLI replacing itself with Grok Build in the background, which is the user's choice to make.
+ */
 static bool prepare_config(CursorState *state)
 {
     Zist_Project home;
     if (!zist_project_open_home(&home, NULL)) return false;
-    char folder[64], sessions[96], file[96];
+    char folder[64], sessions[96], file[96], opt_out[96];
     snprintf(folder, sizeof(folder), ".zist/cursor/%s", access_folders[state->access]);
     snprintf(sessions, sizeof(sessions), "%s/%s", folder, session_folder);
     snprintf(file, sizeof(file), "%s/%s", folder, config_file);
+    snprintf(opt_out, sizeof(opt_out), "%s/%s", folder, switch_file);
     const char *const folders[] = {".zist", ".zist/cursor", ".zist/cursor/data", folder, sessions};
     bool ready = true;
     for (size_t i = 0; ready && i < sizeof(folders) / sizeof(folders[0]); ++i) {
@@ -161,6 +169,9 @@ static bool prepare_config(CursorState *state)
         ready = json && zist_project_write_data(&home, file, json);
         free(json);
     }
+    free(stored);
+    stored = ready ? zist_project_read_data(&home, opt_out) : NULL;
+    if (ready && !stored) ready = zist_project_write_data(&home, opt_out, "{\"schema\":1}\n");
     free(stored);
     yyjson_mut_doc_free(expected);
     state->config = ready ? join(home.root, folder) : NULL;
@@ -262,7 +273,32 @@ static void account_line(const char *line, void *context)
     zist_agent_append(&state->account, &state->account_length, "\n");
 }
 
-/** Publish the account, and say why there are no plan limits: the CLI has no way to read them. */
+/** Publish the plan limits, or where to see them when they could not be read. */
+static void limits_read(const Zist_CursorUsage *usage, void *context)
+{
+    Zist_Agent *agent = context;
+    CursorState *state = agent->driver_state;
+    state->usage = NULL;
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ALLOWANCE, .allowance = {
+        .on_demand = usage && usage->on_demand[0] ? usage->on_demand : NULL}});
+    if (!usage) {
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT,
+            .text = "Could not read the plan limits. See them at cursor.com/dashboard."});
+        return;
+    }
+    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT});
+    const struct { const char *id, *name; double used; } limits[] = {
+        {"included", "Included", usage->included}, {"auto", "Auto", usage->automatic}, {"api", "API", usage->api},
+    };
+    for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        if (isnan(limits[i].used)) continue;
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA, .id = limits[i].id, .quota = {
+            .name = limits[i].name, .used_percent = limits[i].used,
+            .resets_on = usage->resets[0] ? usage->resets : NULL}});
+    }
+}
+
+/** Publish the account, then read its plan limits if someone is signed in. */
 static void account_ended(int status, void *context)
 {
     (void)status;
@@ -274,8 +310,13 @@ static void account_ended(int status, void *context)
     bool signed_in = zist_json_str(report, "userEmail") != NULL;
     zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_ACCOUNT, .text = signed_in ? "cursor" : NULL,
         .detail = signed_in ? zist_json_str(report, "subscriptionTier") : NULL});
-    zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT,
-        .text = "Cursor CLI does not report plan limits. See them at cursor.com/dashboard."});
+    if (signed_in) {
+        state->usage = zist_cursor_usage_read(state->executable, state->config, state->data, limits_read, agent);
+        if (!state->usage) limits_read(NULL, agent);
+    } else {
+        zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_QUOTA_SNAPSHOT,
+            .text = "Sign in to Cursor CLI to see the plan limits."});
+    }
     yyjson_doc_free(doc);
     free(state->account);
     state->account = NULL;
@@ -293,11 +334,11 @@ static Zist_CliProcess *launch(Zist_Agent *agent, char **args, void (*line)(cons
     return zist_cli_start(state->executable, args, state->directory, variables, line, ended, agent);
 }
 
-/** Read the signed-in account and its plan again. */
+/** Read the signed-in account, its plan, and its limits again. */
 static bool refresh(Zist_Agent *agent)
 {
     CursorState *state = agent->driver_state;
-    if (state->about) return true;
+    if (state->about || state->usage) return true;
     char *args[] = {state->executable, "about", "--format", "json", NULL};
     state->about = launch(agent, args, account_line, account_ended);
     zist_cli_close_input(state->about);
@@ -901,6 +942,7 @@ static void dispose(Zist_Agent *agent)
     CursorState *state = agent->driver_state;
     if (!state) return;
     zist_cli_stop(state->about, true);
+    zist_cursor_usage_cancel(state->usage);
     if (state->access == ZIST_ACCESS_NONE && state->config && agent->session) discard_session(state, agent->session);
     clear_turn(state);
     free(state->account);

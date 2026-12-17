@@ -1,5 +1,7 @@
 #ifndef _WIN32
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE
 #endif
 
 #include "cli_process.h"
@@ -13,6 +15,11 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
 #endif
 
 enum { MAX_RECORD = 8 * 1024 * 1024 };
@@ -23,6 +30,7 @@ struct Zist_CliProcess {
     uv_timer_t startup;
     unsigned handles;
     bool running, eof, stopping, has_timer;
+    bool terminal;  /* Output is dispatched as it arrives, not as lines. */
     int status;
     char chunk[8192];
     char *record;
@@ -119,7 +127,7 @@ static bool append_record(Zist_CliProcess *process, const char *data, size_t amo
     return true;
 }
 
-/** Frame pipe chunks into JSON lines and handle pipe closure. */
+/** Dispatch output, framed into lines unless it comes from a terminal, and handle pipe closure. */
 static void output_read(uv_stream_t *stream, ssize_t count, const uv_buf_t *buffer)
 {
     Zist_CliProcess *process = stream->data;
@@ -133,7 +141,8 @@ static void output_read(uv_stream_t *stream, ssize_t count, const uv_buf_t *buff
     size_t offset = 0;
     while (offset < (size_t)count && !process->stopping) {
         const char *start = buffer->base + offset;
-        const char *newline = memchr(start, '\n', (size_t)count - offset);
+        const char *newline = process->terminal ? buffer->base + count :
+                              memchr(start, '\n', (size_t)count - offset);
         size_t length = newline ? (size_t)(newline - start) : (size_t)count - offset;
         if (!append_record(process, start, length)) {
             process->status = UV_ENOBUFS;
@@ -226,44 +235,42 @@ static char **merge_environment(const Zist_CliVariable *variables)
     return NULL;
 }
 
-Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *directory,
-                               const Zist_CliVariable *variables,
-                               void (*line)(const char *, void *), void (*ended)(int, void *),
-                               void *context)
+/** Allocate a process with its two stream handles, or NULL on failure. */
+static Zist_CliProcess *create_process(void (*output)(const char *, void *), void (*ended)(int, void *), void *context)
 {
     uv_loop_t *loop = uv_default_loop();
-    Zist_CliProcess *process = calloc(1, sizeof(*process));
-    char **environment = variables ? merge_environment(variables) : NULL;
-    if (!loop || !process || (variables && !environment)) {
-        free_environment(environment);
-        free(process);
-        return NULL;
-    }
-    process->line = line;
+    Zist_CliProcess *process = loop ? calloc(1, sizeof(*process)) : NULL;
+    if (!process) return NULL;
+    process->line = output;
     process->ended = ended;
     process->context = context;
-
+    process->child.data = process;
     if (uv_pipe_init(loop, &process->input, 0)) {
-        free_environment(environment);
         free(process);
         return NULL;
     }
     process->handles = 1;
     process->input.data = process;
     if (uv_pipe_init(loop, &process->output, 0)) {
-        free_environment(environment);
         close_handle((uv_handle_t *)&process->input);
         return NULL;
     }
     ++process->handles;
     process->output.data = process;
-    process->child.data = process;
+    return process;
+}
 
-    uv_stdio_container_t io[] = {
-        {.flags = UV_CREATE_PIPE | UV_READABLE_PIPE, .data.stream = (uv_stream_t *)&process->input},
-        {.flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE, .data.stream = (uv_stream_t *)&process->output},
-        {.flags = UV_IGNORE},
-    };
+/** Run the CLI on a created process with the three given stdio slots. On failure the process is released. */
+static Zist_CliProcess *spawn_process(Zist_CliProcess *process, const char *file, char **argv, const char *directory,
+                                      const Zist_CliVariable *variables, uv_stdio_container_t *io)
+{
+    uv_loop_t *loop = uv_default_loop();
+    char **environment = variables ? merge_environment(variables) : NULL;
+    if (variables && !environment) {
+        close_handle((uv_handle_t *)&process->input);
+        close_handle((uv_handle_t *)&process->output);
+        return NULL;
+    }
     uv_process_options_t options = {
         .file = file, .args = argv, .env = environment, .cwd = directory, .exit_cb = child_exited,
         .stdio_count = 3, .stdio = io,
@@ -338,6 +345,92 @@ Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *direc
     return process;
 }
 
+Zist_CliProcess *zist_cli_start(const char *file, char **argv, const char *directory,
+                               const Zist_CliVariable *variables,
+                               void (*line)(const char *, void *), void (*ended)(int, void *),
+                               void *context)
+{
+    Zist_CliProcess *process = create_process(line, ended, context);
+    if (!process) return NULL;
+    uv_stdio_container_t io[] = {
+        {.flags = UV_CREATE_PIPE | UV_READABLE_PIPE, .data.stream = (uv_stream_t *)&process->input},
+        {.flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE, .data.stream = (uv_stream_t *)&process->output},
+        {.flags = UV_IGNORE},
+    };
+    return spawn_process(process, file, argv, directory, variables, io);
+}
+
+#ifdef _WIN32
+Zist_CliProcess *zist_cli_start_terminal(const char *file, char **argv, const char *directory,
+                                        const Zist_CliVariable *variables, unsigned short columns, unsigned short rows,
+                                        void (*output)(const char *, void *), void (*ended)(int, void *),
+                                        void *context)
+{
+    (void)file, (void)argv, (void)directory, (void)variables, (void)columns, (void)rows;
+    (void)output, (void)ended, (void)context;
+    return NULL;
+}
+#else
+/** Open a pseudoterminal pair of the given size. On failure neither end stays open. */
+static bool open_terminal(int *controller, int *terminal, unsigned short columns, unsigned short rows)
+{
+    *terminal = -1;
+    *controller = posix_openpt(O_RDWR | O_NOCTTY);
+    if (*controller < 0) return false;
+    struct winsize size = {.ws_col = columns, .ws_row = rows};
+    if (fcntl(*controller, F_SETFD, FD_CLOEXEC) == 0 && grantpt(*controller) == 0 && unlockpt(*controller) == 0) {
+        const char *name = ptsname(*controller);
+        if (name) *terminal = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+    }
+    if (*terminal >= 0 && ioctl(*terminal, TIOCSWINSZ, &size) == 0) return true;
+    if (*terminal >= 0) close(*terminal);
+    close(*controller);
+    return false;
+}
+
+/** Give a stream handle ownership of a descriptor, closing the descriptor if it cannot take it. */
+static bool adopt_descriptor(uv_pipe_t *stream, int descriptor)
+{
+    if (descriptor < 0) return false;
+    if (uv_pipe_open(stream, descriptor) == 0) return true;
+    close(descriptor);
+    return false;
+}
+
+Zist_CliProcess *zist_cli_start_terminal(const char *file, char **argv, const char *directory,
+                                        const Zist_CliVariable *variables, unsigned short columns, unsigned short rows,
+                                        void (*output)(const char *, void *), void (*ended)(int, void *),
+                                        void *context)
+{
+    int controller, terminal;
+    if (!open_terminal(&controller, &terminal, columns, rows)) return NULL;
+    Zist_CliProcess *process = create_process(output, ended, context);
+    if (!process) {
+        close(controller);
+        close(terminal);
+        return NULL;
+    }
+    process->terminal = true;
+    int writer = fcntl(controller, F_DUPFD_CLOEXEC, 0);
+    bool reading = adopt_descriptor(&process->output, controller);
+    bool writing = adopt_descriptor(&process->input, writer);
+    if (reading && writing) {
+        uv_stdio_container_t io[] = {
+            {.flags = UV_INHERIT_FD, .data.fd = terminal},
+            {.flags = UV_INHERIT_FD, .data.fd = terminal},
+            {.flags = UV_INHERIT_FD, .data.fd = terminal},
+        };
+        process = spawn_process(process, file, argv, directory, variables, io);
+    } else {
+        close_handle((uv_handle_t *)&process->input);
+        close_handle((uv_handle_t *)&process->output);
+        process = NULL;
+    }
+    close(terminal);
+    return process;
+}
+#endif
+
 /** Free a write request and report fatal input errors by stopping the process. */
 static void write_done(uv_write_t *request, int status)
 {
@@ -349,22 +442,33 @@ static void write_done(uv_write_t *request, int status)
     }
 }
 
-bool zist_cli_write(Zist_CliProcess *process, const char *record)
+/** Queue text for the child, followed by an optional end. */
+static bool write_text(Zist_CliProcess *process, const char *text, const char *end)
 {
     if (!process || process->stopping || !process->running || uv_is_closing((uv_handle_t *)&process->input)) {
         return false;
     }
-    size_t length = strlen(record);
+    size_t length = strlen(text), end_length = strlen(end);
     if (length >= MAX_RECORD) return false;
-    uv_write_t *request = malloc(sizeof(*request) + length + 1);
+    uv_write_t *request = malloc(sizeof(*request) + length + end_length);
     if (!request) return false;
     char *bytes = (char *)(request + 1);
-    memcpy(bytes, record, length);
-    bytes[length] = '\n';
-    uv_buf_t buffer = uv_buf_init(bytes, (unsigned int)(length + 1));
+    memcpy(bytes, text, length);
+    memcpy(bytes + length, end, end_length);
+    uv_buf_t buffer = uv_buf_init(bytes, (unsigned int)(length + end_length));
     if (uv_write(request, (uv_stream_t *)&process->input, &buffer, 1, write_done) == 0) return true;
     free(request);
     return false;
+}
+
+bool zist_cli_write(Zist_CliProcess *process, const char *record)
+{
+    return write_text(process, record, "\n");
+}
+
+bool zist_cli_type(Zist_CliProcess *process, const char *keys)
+{
+    return write_text(process, keys, "");
 }
 
 void zist_cli_close_input(Zist_CliProcess *process)

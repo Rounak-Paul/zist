@@ -45,6 +45,7 @@ typedef struct {
     double used_percent;  /* NaN if the CLI did not supply a percentage. */
     uint32_t window_minutes;
     int64_t resets_at;
+    const char *resets_on;  /* The reset day as the CLI words it, when it gives no exact time. */
     Zist_AgentQuotaStatus status;
 } Zist_AgentQuota;
 
@@ -64,6 +65,7 @@ typedef struct {
     bool has_extra_usage;
     bool extra_usage_enabled;
     double extra_usage_percent, spent_minor, monthly_limit_minor;  /* NaN when unavailable. */
+    const char *on_demand;  /* Spending beyond the plan and its limit, as the CLI words them. */
 } Zist_AgentAllowance;
 
 /**

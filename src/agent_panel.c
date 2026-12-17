@@ -49,6 +49,7 @@ typedef struct QuotaRow {
     double used;  /* NaN when the CLI sent no percentage. */
     char status[32];
     int64_t resets_at;
+    char resets_on[32];
 } QuotaRow;
 
 typedef struct AgentCard {
@@ -157,6 +158,7 @@ static void update_quota(AgentCard *card, const Zist_AgentEvent *event)
     else if (quota->status == ZIST_QUOTA_LIMIT_REACHED) status = "Limit reached";
     snprintf(row->status, sizeof(row->status), "%s", status);
     row->resets_at = quota->resets_at;
+    snprintf(row->resets_on, sizeof(row->resets_on), "%s", quota->resets_on ? quota->resets_on : "");
 }
 
 /** Summarize earned resets, expiring offers, and extra usage credits as lines of text. */
@@ -189,6 +191,8 @@ static void update_allowance(AgentCard *card, const Zist_AgentAllowance *allowan
         } else {
             snprintf(credits, sizeof(credits), "Extra usage: On");
         }
+    } else if (allowance->on_demand) {
+        snprintf(credits, sizeof(credits), "On-demand usage: %s", allowance->on_demand);
     }
     char monthly[144] = {0};
     if (allowance->monthly_spend && allowance->monthly_cap) {
@@ -419,6 +423,8 @@ static void draw_meter(const QuotaRow *row, const Zist_Palette *palette)
         format_date(date, sizeof(date), row->resets_at);
         format_until(until, sizeof(until), row->resets_at);
         snprintf(reset, sizeof(reset), "Resets %s · %s", date, until);
+    } else if (row->resets_on[0]) {
+        snprintf(reset, sizeof(reset), "Resets %s", row->resets_on);
     }
     float fraction = isfinite(row->used) ? (float)fmin(fmax(row->used / 100.0, 0.0), 1.0) : 0.0f;
     uint32_t color = row->used >= 90.0 ? palette->meter_full : row->used >= 70.0 ? palette->meter_warn : palette->meter_ok;

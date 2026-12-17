@@ -1,8 +1,10 @@
 #include "agent_internal.h"
+#include "cursor_usage.h"
 #include "memory.h"
 #include "runner_internal.h"
 #include "sessions.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -648,6 +650,88 @@ static void test_providers(void)
     CHECK(runner_missing_session("Session 00000000-0000-4000-8000-000000000000 not found"));
 }
 
+/** The usage screen's rows are read through its colours, and other text with the same words is not mistaken for them. */
+static void test_cursor_usage_screen(void)
+{
+    Zist_CursorUsage usage;
+    CHECK(zist_cursor_usage_parse(
+        " \x1b[1mUsage\x1b[22m\x1b[2m • \x1b[22mPro        \x1b[2mResets Dec 23\x1b[22m\r\n"
+        " \x1b[2mCategory\x1b[22m        \x1b[2mCurrent\x1b[22m             \x1b[2mUsage\x1b[22m\r\n"
+        " Included        50% used            \x1b[36m██\x1b[39m\x1b[2m░░\x1b[22m\r\n"
+        " \x1b[2m  Auto\x1b[22m          \x1b[2m7% used\x1b[22m             ░░\r\n"
+        " \x1b[2m  API\x1b[22m           \x1b[2m100% used\x1b[22m           ██\r\n"
+        " On-Demand       $3 / $1,020         \x1b[33m█\x1b[39m░\r\n\r\n \x1b[2m$1,017 remaining\x1b[22m\r\n\r\n"
+        " View in dashboard: \x1b]8;;https://cursor.com\x07cursor.com\x1b]8;;\x1b\\\r\n\r\n Esc to close\r\n  Auto\r\n", &usage));
+    CHECK(usage.included == 50.0 && usage.automatic == 7.0 && usage.api == 100.0);
+    CHECK(!strcmp(usage.resets, "Dec 23"));
+    CHECK(!strcmp(usage.on_demand, "$3 / $1,020 · $1,017 remaining"));
+    CHECK(!zist_cursor_usage_parse("Usage • Enterprise\r\nCurrent cycle   $12\r\nAuto\r\nIncluded in your plan\r\n\x1b[", &usage));
+    CHECK(isnan(usage.included) && !usage.resets[0] && !usage.on_demand[0]);
+}
+
+#ifndef _WIN32
+/** What a usage reader reported. */
+typedef struct {
+    int calls;
+    bool shown;
+    Zist_CursorUsage usage;
+} UsageResult;
+
+/** Record a usage reader's result. */
+static void usage_read(const Zist_CursorUsage *usage, void *context)
+{
+    UsageResult *result = context;
+    ++result->calls;
+    result->shown = usage != NULL;
+    if (usage) result->usage = *usage;
+}
+
+/** Read the usage from a stand-in CLI whose script follows the prompt, cancelling it at once if asked to. */
+static UsageResult read_stand_in(const char *home, const char *script, bool cancel)
+{
+    UsageResult result = {0};
+    char path[1100], chats[1100];
+    snprintf(path, sizeof(path), "%s/stand-in", home);
+    snprintf(chats, sizeof(chats), "%s/chats", home);
+    FILE *file = fopen(path, "w");
+    CHECK(file != NULL);
+    if (!file) return result;
+    fprintf(file, "#!/bin/sh\nstty raw -echo\n[ -t 1 ] && [ -t 2 ] && [ \"$(stty size)\" = '50 120' ] || exit 1\n"
+                  "mkdir -p \"$CURSOR_CONFIG_DIR/chats/a/b\" && echo x > \"$CURSOR_CONFIG_DIR/chats/a/b/meta.json\"\n"
+                  "keys() { dd bs=1 count=$1 2>/dev/null; }\nprintf 'Cursor Agent\\r\\n\\033[?2004h'\n%s\n", script);
+    fclose(file);
+    uv_fs_t call;
+    CHECK(uv_fs_chmod(NULL, &call, path, 0700, NULL) == 0);
+    uv_fs_req_cleanup(&call);
+    Zist_CursorUsageReader *reader = zist_cursor_usage_read(path, home, home, usage_read, &result);
+    CHECK(reader != NULL);
+    if (cancel) zist_cursor_usage_cancel(reader);
+    while (zist_cli_poll()) uv_sleep(5);
+    CHECK(uv_fs_stat(NULL, &call, chats, NULL) == UV_ENOENT);
+    uv_fs_req_cleanup(&call);
+    return result;
+}
+
+/** The reader runs the usage command in a terminal, and reports every way that can go wrong exactly once. */
+static void test_cursor_usage_reader(const char *home)
+{
+#define MENU "[ \"$(keys 6)\" = /usage ] || exit 1\n" \
+             "printf '\\033[2K → /usage     Show plan and on-demand usage\\r\\n   /context   Show context\\r\\n'\n" \
+             "[ \"$(keys 1 | od -An -tx1 | tr -d ' ')\" = 0d ] || exit 1\nprintf 'Loading usage data...\\r\\n'\n"
+    UsageResult result = read_stand_in(home, MENU
+        "printf 'Resets Jan 2\\r\\nIncluded   12%% us'\nsleep 0.1\nprintf 'ed  █\\r\\nEsc to close\\r\\n'\nsleep 60", false);
+    CHECK(result.calls == 1 && result.shown && result.usage.included == 12.0 && isnan(result.usage.api));
+    CHECK(!strcmp(result.usage.resets, "Jan 2"));
+    result = read_stand_in(home, MENU "printf 'Failed to load usage data: offline\\r\\n'\nsleep 60", false);
+    CHECK(result.calls == 1 && !result.shown);
+    result = read_stand_in(home, "keys 6 >/dev/null\nprintf ' → /usage-limits   Other\\r\\n'\nexit 3", false);
+    CHECK(result.calls == 1 && !result.shown);
+    result = read_stand_in(home, "sleep 60", true);
+    CHECK(result.calls == 0);
+#undef MENU
+}
+#endif
+
 int main(void)
 {
     uv_fs_t request;
@@ -670,6 +754,10 @@ int main(void)
     test_rules();
     test_claude_reply();
     test_cursor_turn();
+    test_cursor_usage_screen();
+#ifndef _WIN32
+    test_cursor_usage_reader(home);
+#endif
     test_providers();
     test_flows();
     zist_runner_destroy(runner);
