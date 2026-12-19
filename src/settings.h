@@ -25,6 +25,8 @@ typedef struct {
     bool tools_expanded;     /* Show every tool call's input and output without a click. */
     bool show_usage;         /* Show each agent's token count in its chat header. */
     bool auto_approve;       /* Allow every agent's edit and command requests without asking. */
+    int context_size;        /* Thousands of tokens an agent's conversation may reach before its CLI compacts it; 0
+                                leaves each CLI's own limit. One of zist_context_sizes. */
 } Zist_Settings;
 
 /** Limits and steps of the numeric settings, for the settings page. */
@@ -44,6 +46,15 @@ extern const char *const zist_ui_scale_names[ZIST_UI_SCALE_COUNT];
 
 /** Return the index in zist_ui_scales of the choice nearest a percent. */
 int zist_ui_scale_index(int percent);
+
+enum { ZIST_CONTEXT_SIZE_COUNT = 5 };
+
+/** Context size choices in thousands of tokens, ascending, with 0 first for the CLI's own limit, and their labels. */
+extern const int zist_context_sizes[ZIST_CONTEXT_SIZE_COUNT];
+extern const char *const zist_context_size_names[ZIST_CONTEXT_SIZE_COUNT];
+
+/** Return the index in zist_context_sizes for a size: 0 for none, otherwise the nearest limit. */
+int zist_context_size_index(int thousands);
 
 /** Fill in the factory settings. */
 void zist_settings_defaults(Zist_Settings *settings);

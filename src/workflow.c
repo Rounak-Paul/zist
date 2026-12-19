@@ -32,6 +32,8 @@ static const Zist_NodeType node_types[ZIST_NODE_KIND_COUNT] = {
                             .output_count = 2},
     [ZIST_NODE_LOOP] = {.kind = ZIST_NODE_LOOP, .id = "loop", .name = "Loop", .accent = 0xE2EDB8FF,
                         .inputs = loop_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
+    [ZIST_NODE_MERGE] = {.kind = ZIST_NODE_MERGE, .id = "merge", .name = "Merge", .accent = 0xC9E9E4FF,
+                         .inputs = concat_inputs, .input_count = 2, .outputs = text_output, .output_count = 1},
 };
 
 static const char *const decision_mode_ids[ZIST_DECISION_MODE_COUNT] = {"contains", "starts_with", "equals", "ask"};

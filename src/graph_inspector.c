@@ -169,6 +169,7 @@ static const char *kind_icon(const Zist_WorkflowNode *node)
     case ZIST_NODE_AGENT: return zist_provider_icon(node->agent.provider);
     case ZIST_NODE_DECISION: return CA_ICON_NF_COD_GIT_COMPARE;
     case ZIST_NODE_LOOP: return CA_ICON_NF_COD_SYNC;
+    case ZIST_NODE_MERGE: return CA_ICON_NF_COD_GIT_MERGE;
     default: return CA_ICON_NF_COD_CIRCLE_FILLED;
     }
 }
@@ -625,6 +626,11 @@ static void draw_node_form(Zist_GraphInspector *inspector, Zist_WorkflowNode *no
     case ZIST_NODE_CONCAT:
         ca_text(&(Ca_TextDesc){.text = "Joins Text A and Text B with a blank line between them. "
                                "An empty input is left out.", .wrap = true, .style = "zist-insp-note"});
+        break;
+    case ZIST_NODE_MERGE:
+        ca_text(&(Ca_TextDesc){.text = "Joins Text A and Text B like Concat, but also runs when a Decision sent only one "
+                               "of them, so the paths it split can meet again. It is skipped only when neither arrives.",
+                               .wrap = true, .style = "zist-insp-note"});
         break;
     case ZIST_NODE_DECISION:
         draw_decision_fields(inspector, node);

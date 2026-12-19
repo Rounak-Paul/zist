@@ -7,6 +7,7 @@
 #include "agent_internal.h"
 #include "attachment.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +102,11 @@ static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOpt
         args[count++] = "--model";
         args[count++] = (char *)options->model;
     }
-    agent->process = zist_cli_start(executable, args, options->directory, NULL,
+    /* Claude Code compacts once a conversation comes within its reserved buffer of this window. */
+    char window[24];
+    snprintf(window, sizeof(window), "%" PRIu32, options->context_limit);
+    const Zist_CliVariable variables[] = {{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", window}, {NULL, NULL}};
+    agent->process = zist_cli_start(executable, args, options->directory, options->context_limit ? variables : NULL,
                                   zist_agent_receive_line, zist_agent_process_ended, agent);
     return agent->process && control(agent, "initialize");
 }
@@ -471,6 +476,21 @@ static void emit_reply(Zist_Agent *agent, const char *text)
     zist_agent_emit(agent, (Zist_AgentEvent){.type = ZIST_AGENT_TEXT, .text = text});
 }
 
+/** Report a compaction of the conversation as one finished activity, with the size it had before. */
+static void emit_compaction(Zist_Agent *agent, yyjson_val *message)
+{
+    const char *id = zist_json_str(message, "uuid");
+    uint64_t before = zist_json_uint(yyjson_obj_get(message, "compact_metadata"), "pre_tokens");
+    char detail[64] = "";
+    if (before) snprintf(detail, sizeof(detail), "%" PRIu64 " tokens before", before);
+    Zist_AgentEvent event = {.type = ZIST_AGENT_ACTIVITY, .id = id ? id : "compact", .text = "Compact context",
+                             .detail = before ? detail : NULL};
+    zist_agent_emit(agent, event);
+    event.success = true;
+    event.detail = NULL;
+    zist_agent_emit(agent, event);
+}
+
 /** Decode CLI control replies, streamed text, activity, and end-of-turn usage. */
 static void receive(Zist_Agent *agent, yyjson_val *message)
 {
@@ -534,6 +554,9 @@ static void receive(Zist_Agent *agent, yyjson_val *message)
         }
     } else if (!strcmp(type, "assistant") || !strcmp(type, "user")) {
         emit_activity(agent, message, !strcmp(type, "user"));
+    } else if (!strcmp(type, "system")) {
+        const char *subtype = zist_json_str(message, "subtype");
+        if (subtype && !strcmp(subtype, "compact_boundary")) emit_compaction(agent, message);
     } else if (!strcmp(type, "result")) {
         bool success = !yyjson_is_true(yyjson_obj_get(message, "is_error"));
         const char *text = zist_json_str(message, "result");

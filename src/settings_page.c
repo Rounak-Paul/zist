@@ -172,6 +172,16 @@ static void ui_scale_selected(Ca_Select *select, void *context)
     notify(page);
 }
 
+/** Choose how large an agent's conversation may grow before its CLI compacts it. */
+static void context_size_selected(Ca_Select *select, void *context)
+{
+    Zist_SettingsPage *page = context;
+    int index = ca_select_get(select);
+    if (index < 0 || index >= ZIST_CONTEXT_SIZE_COUNT || page->settings->context_size == zist_context_sizes[index]) return;
+    page->settings->context_size = zist_context_sizes[index];
+    notify(page);
+}
+
 /** Choose how reasoning is shown. */
 static void thinking_clicked(Ca_Button *button, void *context)
 {
@@ -397,6 +407,13 @@ static void draw_agents(Zist_SettingsPage *page)
 {
     draw_heading("Agents", "The CLIs Zist can drive with your own subscriptions: who is signed in, which models they offer, "
                  "how much of each plan limit is used, and when it resets.");
+    begin_group("CONTEXT");
+    draw_select(page, "Compact conversations at", "Agents summarize their conversation before it grows past this size. "
+                "Every request resends the conversation, so a smaller size uses fewer tokens.", zist_context_size_names,
+                ZIST_CONTEXT_SIZE_COUNT, zist_context_size_index(page->settings->context_size), context_size_selected, true);
+    ca_div_end();
+    ca_text(&(Ca_TextDesc){.wrap = true, .style = "zist-set-lead",
+        .text = "Claude Code and Codex apply it when an agent next takes a prompt. Cursor keeps its own limit."});
     Ca_Div *view = ca_div_begin(&(Ca_DivDesc){.direction = CA_VERTICAL, .style = "zist-set-agents"});
     ca_div_end();
     zist_agent_panel_set_view(page->agents, view);

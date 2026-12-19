@@ -8,6 +8,7 @@ typedef struct {
     char *turn;
     Zist_AgentInput *pending;
     Zist_AgentAccess access;
+    uint32_t context_limit;  /* Tokens at which the thread compacts itself; 0 keeps Codex's own limit. */
     bool isolated, thread_open, quota_pending;
     bool item_streamed, separate;
     bool thinking_seen, thinking_break, reasoning_streamed;
@@ -50,6 +51,7 @@ static bool start(Zist_Agent *agent, const char *executable, const Zist_AgentOpt
     agent->driver_state = state;
     if (!state || options->access >= ZIST_ACCESS_COUNT) return false;
     state->access = options->access;
+    state->context_limit = options->context_limit;
     state->isolated = options->isolated;
     char *isolated_args[] = {(char *)executable, "app-server", "--listen", "stdio://", "--disable", "hooks",
                              "--disable", "apps", "--disable", "plugins", "--disable", "memories", NULL};
@@ -114,13 +116,17 @@ static bool send(Zist_Agent *agent, const Zist_AgentInput *input)
     yyjson_mut_val *params;
     yyjson_mut_doc *doc = request(agent->session ? "thread/resume" : "thread/start", THREAD, &params);
     if (!doc) return false;
-    yyjson_mut_val *config = state->isolated ? yyjson_mut_obj_add_obj(doc, params, "config") : NULL;
+    bool configured = state->isolated || state->context_limit;
+    yyjson_mut_val *config = configured ? yyjson_mut_obj_add_obj(doc, params, "config") : NULL;
     if ((agent->session && !yyjson_mut_obj_add_str(doc, params, "threadId", agent->session)) ||
         (agent->model && !yyjson_mut_obj_add_str(doc, params, "model", agent->model)) ||
         !yyjson_mut_obj_add_str(doc, params, "sandbox", sandbox_modes[state->access]) ||
         !yyjson_mut_obj_add_str(doc, params, "approvalPolicy", approval_policies[state->access]) ||
-        (state->isolated && (!config || !yyjson_mut_obj_add_uint(doc, config, "project_doc_max_bytes", 0) ||
-                             !yyjson_mut_obj_add_obj(doc, config, "mcp_servers")))) {
+        (configured && !config) ||
+        (state->isolated && (!yyjson_mut_obj_add_uint(doc, config, "project_doc_max_bytes", 0) ||
+                             !yyjson_mut_obj_add_obj(doc, config, "mcp_servers"))) ||
+        (state->context_limit &&
+         !yyjson_mut_obj_add_uint(doc, config, "model_auto_compact_token_limit", state->context_limit))) {
         yyjson_mut_doc_free(doc);
         return false;
     }
@@ -264,7 +270,7 @@ static const char *activity_label(const char *type)
 {
     static const char *const labels[][2] = {
         {"commandExecution", "Command"}, {"fileChange", "Edit files"}, {"mcpToolCall", "Tool"},
-        {"webSearch", "Web search"}, {"imageView", "View image"},
+        {"webSearch", "Web search"}, {"imageView", "View image"}, {"contextCompaction", "Compact context"},
     };
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
         if (!strcmp(type, labels[i][0])) return labels[i][1];

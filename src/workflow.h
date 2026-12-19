@@ -18,6 +18,7 @@ typedef enum {
     ZIST_NODE_AGENT,
     ZIST_NODE_DECISION,
     ZIST_NODE_LOOP,
+    ZIST_NODE_MERGE,
     ZIST_NODE_KIND_COUNT
 } Zist_NodeKind;
 

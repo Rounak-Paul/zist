@@ -121,6 +121,7 @@ typedef struct {
     const char *resume_id;
     const char *model;
     Zist_AgentAccess access;
+    uint32_t context_limit;  /* Tokens a conversation may grow to before the CLI compacts it; 0 keeps the CLI's own. */
     bool isolated;      /* Ignore the CLI's project and user instructions, hooks, skills, and MCP servers. */
     bool usage_report;  /* Fetch the account usage report after connecting. */
 } Zist_AgentOptions;

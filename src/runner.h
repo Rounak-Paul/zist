@@ -126,6 +126,13 @@ bool zist_runner_decide(Zist_Runner *runner, const char *node, bool pass, const 
 /** Allow every agent's edit and command requests without asking, whatever each node is set to. */
 void zist_runner_set_auto_approve(Zist_Runner *runner, bool enabled);
 
+/**
+ * Set how many tokens an agent's conversation may grow to before its CLI compacts it. Sessions pick the new limit up
+ * when they next take a prompt.
+ * @param tokens The limit, or 0 to leave each CLI's own.
+ */
+void zist_runner_set_context_limit(Zist_Runner *runner, uint32_t tokens);
+
 /** Answer an agent's approval request. */
 bool zist_runner_approve(Zist_Runner *runner, const char *node, const char *id, bool allow);
 

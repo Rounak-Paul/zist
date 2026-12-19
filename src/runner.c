@@ -527,6 +527,7 @@ static bool carries_message(const Zist_Runner *runner, size_t source, size_t dep
     case ZIST_NODE_CHAT:
         return true;
     case ZIST_NODE_CONCAT:
+    case ZIST_NODE_MERGE:
     case ZIST_NODE_LOOP:
         return carries_message(runner, step->inputs[0].step, depth + 1) ||
                carries_message(runner, step->inputs[1].step, depth + 1);
@@ -564,7 +565,8 @@ static void start_agent(Zist_Runner *runner, Step *step)
         settle(runner, step, ZIST_STEP_FAILED, "Out of memory.");
         return;
     }
-    if (session->agent && (session->ended || !same_config(&session->config, &step->config))) close_agent(session);
+    if (session->agent && (session->ended || !same_config(&session->config, &step->config) ||
+                           session->context_limit != runner->context_limit)) close_agent(session);
     session->config = step->config;
     step->session = session;
     if (!runner_compose_prompt(runner, step, prompt)) {
@@ -585,8 +587,9 @@ static void start_agent(Zist_Runner *runner, Step *step)
         session->agent = zist_agent_open(location.driver, location.executable, &(Zist_AgentOptions){
             .directory = runner->root, .resume_id = session->lanes[step->config.provider].resume,
             .model = step->config.model[0] ? step->config.model : NULL,
-            .access = step->config.access, .isolated = true,
+            .access = step->config.access, .context_limit = runner->context_limit, .isolated = true,
         }, agent_event, session);
+        session->context_limit = runner->context_limit;
         free(location.executable);
         if (!session->agent) {
             settle(runner, step, ZIST_STEP_FAILED, "Could not start the agent CLI.");
@@ -630,7 +633,7 @@ static void resolve_chat(Zist_Runner *runner, Step *step)
     settle(runner, step, step->value ? ZIST_STEP_DONE : ZIST_STEP_FAILED, step->value ? NULL : "Out of memory.");
 }
 
-/** Join two optional texts with a blank line. */
+/** Join two optional texts with a blank line; an input that is absent, empty, or on a branch not taken is left out. */
 static void concatenate(Zist_Runner *runner, Step *step)
 {
     const char *a = runner_input_value(runner, step, 0);
@@ -863,15 +866,18 @@ static void advance(Zist_Runner *runner)
         for (size_t i = 0; !runner->pausing && i < runner->step_count; ++i) {
             Step *step = &runner->steps[i];
             if (step->state != ZIST_STEP_PENDING) continue;
-            bool ready = true, failed = false, dead = false;
+            bool ready = true, failed = false, dead = false, live = false;
             for (int input = 0; input < ZIST_NODE_INPUT_LIMIT; ++input) {
                 if (step->kind == ZIST_NODE_LOOP && input == ZIST_LOOP_FEEDBACK) continue;
                 InputStatus status = input_status(runner, step, input);
                 ready &= status != INPUT_WAIT;
                 failed |= status == INPUT_FAILED;
                 dead |= status == INPUT_DEAD;
+                live |= status == INPUT_LIVE;
             }
             if (!ready) continue;
+            /* A Merge joins the paths a Decision split, so a branch not taken only bypasses it when nothing arrives. */
+            if (step->kind == ZIST_NODE_MERGE && live) dead = false;
             progressed = changed = true;
             if (failed) {
                 step->upstream_failed = true;
@@ -882,7 +888,8 @@ static void advance(Zist_Runner *runner)
             } else {
                 switch (step->kind) {
                 case ZIST_NODE_CHAT: resolve_chat(runner, step); break;
-                case ZIST_NODE_CONCAT: concatenate(runner, step); break;
+                case ZIST_NODE_CONCAT:
+                case ZIST_NODE_MERGE: concatenate(runner, step); break;
                 case ZIST_NODE_AGENT: start_agent(runner, step); break;
                 case ZIST_NODE_DECISION: run_decision(runner, step); break;
                 case ZIST_NODE_LOOP: start_loop(runner, step); break;
@@ -1261,6 +1268,11 @@ bool zist_runner_decide(Zist_Runner *runner, const char *node, bool pass, const 
 void zist_runner_set_auto_approve(Zist_Runner *runner, bool enabled)
 {
     runner->auto_approve = enabled;
+}
+
+void zist_runner_set_context_limit(Zist_Runner *runner, uint32_t tokens)
+{
+    runner->context_limit = tokens;
 }
 
 bool zist_runner_approve(Zist_Runner *runner, const char *node, const char *id, bool allow)

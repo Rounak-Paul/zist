@@ -467,6 +467,83 @@ static void test_approval_route(const char *reply, bool pass, const char *diagno
     zist_runner_destroy(runner);
 }
 
+/** How a routed run settled: whether it finished and succeeded. */
+typedef struct {
+    bool finished, success;
+} RunTrace;
+
+/** Record the end of a run. */
+static void capture_finish(const Zist_RunEvent *event, void *context)
+{
+    if (event->type != ZIST_RUN_FINISHED) return;
+    RunTrace *trace = context;
+    trace->finished = true;
+    trace->success = event->success;
+}
+
+/**
+ * Route a finished planner reply through two Decisions and see which paths run. The build path and the git path meet
+ * at a Merge, which runs when either arrives; a Concat over the same pair needs both, and is bypassed otherwise.
+ * @param route BUILD_ROUTE, GIT_ROUTE, or ANSWER_ROUTE: the path the reply should take.
+ */
+enum { BUILD_ROUTE, GIT_ROUTE, ANSWER_ROUTE };
+static void test_merge_route(const char *reply, int route)
+{
+    enum { PLANNER, BUILD, WORK, GIT, JOIN, PUBLISH, BOTH, STEP_COUNT };
+    Zist_Runner *runner = zist_runner_create();
+    CHECK(runner != NULL);
+    if (!runner) return;
+    bool loaded = load(runner, conversation);
+    runner->steps = loaded ? calloc(STEP_COUNT, sizeof(*runner->steps)) : NULL;
+    CHECK(loaded && runner->steps != NULL);
+    if (!runner->steps) {
+        zist_runner_destroy(runner);
+        return;
+    }
+    static const char *const keys[] = {"planner", "build", "work", "git", "join", "publish", "both"};
+    static const Zist_NodeKind kinds[] = {ZIST_NODE_AGENT, ZIST_NODE_DECISION, ZIST_NODE_CONCAT, ZIST_NODE_DECISION,
+                                         ZIST_NODE_MERGE, ZIST_NODE_CONCAT, ZIST_NODE_CONCAT};
+    Step *steps = runner->steps;
+    runner->step_count = STEP_COUNT;
+    for (size_t i = 0; i < STEP_COUNT; ++i) {
+        steps[i].kind = kinds[i];
+        steps[i].title = runner_copy(keys[i]);
+        snprintf(steps[i].key, sizeof(steps[i].key), "%s", keys[i]);
+        steps[i].branch = -1;
+        steps[i].state = ZIST_STEP_PENDING;
+        for (int input = 0; input < ZIST_NODE_INPUT_LIMIT; ++input) steps[i].inputs[input].step = SIZE_MAX;
+    }
+    steps[PLANNER].state = ZIST_STEP_DONE;
+    steps[PLANNER].value = runner_copy(reply);
+    steps[BUILD].decision = (Zist_DecisionConfig){.mode = ZIST_DECISION_STARTS_WITH, .pattern = "ROUTE: BUILD"};
+    steps[BUILD].inputs[ZIST_DECISION_VALUE] = (StepInput){PLANNER, 0};
+    steps[WORK].inputs[0] = (StepInput){BUILD, ZIST_DECISION_PASS};
+    steps[GIT].decision = (Zist_DecisionConfig){.mode = ZIST_DECISION_STARTS_WITH, .pattern = "ROUTE: GIT"};
+    steps[GIT].inputs[ZIST_DECISION_VALUE] = (StepInput){BUILD, ZIST_DECISION_FAIL};
+    steps[JOIN].inputs[0] = steps[BOTH].inputs[0] = (StepInput){WORK, 0};
+    steps[JOIN].inputs[1] = steps[BOTH].inputs[1] = (StepInput){GIT, ZIST_DECISION_PASS};
+    steps[PUBLISH].inputs[0] = (StepInput){JOIN, 0};
+
+    RunTrace trace = {0};
+    CHECK(zist_runner_observe(runner, capture_finish, &trace));
+    runner->phase = ZIST_RUN_ACTIVE;
+    runner->advance = true;
+    zist_runner_tick(runner);
+
+    CHECK(trace.finished && trace.success && runner->phase == ZIST_RUN_IDLE);
+    CHECK(steps[BOTH].state == ZIST_STEP_BYPASSED);
+    CHECK((steps[WORK].state == ZIST_STEP_DONE) == (route == BUILD_ROUTE));
+    CHECK((steps[GIT].state == ZIST_STEP_BYPASSED) == (route == BUILD_ROUTE));
+    if (route == ANSWER_ROUTE) {
+        CHECK(steps[GIT].branch == ZIST_DECISION_FAIL);
+        CHECK(steps[JOIN].state == ZIST_STEP_BYPASSED && steps[PUBLISH].state == ZIST_STEP_BYPASSED);
+    } else {
+        CHECK(steps[JOIN].state == ZIST_STEP_DONE && steps[JOIN].value && !strcmp(steps[JOIN].value, reply));
+        CHECK(steps[PUBLISH].state == ZIST_STEP_DONE && steps[PUBLISH].value && !strcmp(steps[PUBLISH].value, reply));
+    }
+    zist_runner_destroy(runner);
+}
+
 /** Rules decide by the start, the whole, or any part of the value; usage-limit failures are recognized. */
 static void test_rules(void)
 {
@@ -523,6 +600,36 @@ static void check_claude_reply(const char *const *events, size_t count, const ch
         zist_agent_receive_line(line, &agent);
     }
     CHECK(!strcmp(reply, expected));
+    free(agent.driver_state);
+}
+
+/** Collect a driver's activity events as "text|detail|finished" lines. */
+static void capture_activity(const Zist_AgentEvent *event, void *context)
+{
+    if (event->type != ZIST_AGENT_ACTIVITY) return;
+    char *out = context;
+    size_t length = strlen(out);
+    snprintf(out + length, 512 - length, "%s|%s|%d\n", event->text ? event->text : "",
+             event->detail ? event->detail : "", event->success);
+}
+
+/** Claude Code's compaction of a conversation shows as one finished activity, also with no size reported. */
+static void test_claude_compaction(void)
+{
+    static const char *const lines[] = {
+        "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"c1\","
+        "\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":118000}}",
+        "{\"type\":\"system\",\"subtype\":\"compact_boundary\"}",
+        "{\"type\":\"system\",\"subtype\":\"status\"}",
+    };
+    char activity[512] = "";
+    Zist_Agent agent = {.driver = &zist_claude_driver, .observe = capture_activity, .context = activity, .busy = true};
+    agent.driver_state = calloc(1, 256);  /* Zeroed and larger than the driver's private state. */
+    CHECK(agent.driver_state != NULL);
+    if (!agent.driver_state) return;
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) zist_agent_receive_line(lines[i], &agent);
+    CHECK(!strcmp(activity, "Compact context|118000 tokens before|0\nCompact context||1\n"
+                            "Compact context||0\nCompact context||1\n"));
     free(agent.driver_state);
 }
 
@@ -753,6 +860,7 @@ int main(void)
     }
     test_rules();
     test_claude_reply();
+    test_claude_compaction();
     test_cursor_turn();
     test_cursor_usage_screen();
 #ifndef _WIN32
@@ -765,6 +873,9 @@ int main(void)
                         "which matches origin/main. The working tree is clean.", false, "The input did not match the rule.");
     test_approval_route("The merge commit is on main and the working tree is clean.\n\nVERDICT: APPROVED", true, NULL);
     test_approval_route("", false, "The input was empty.");
+    test_merge_route("ROUTE: BUILD\n\n## Goal\nAdd the setting.", BUILD_ROUTE);
+    test_merge_route("ROUTE: GIT\n\nFast-forward main to the validated branch and push it.", GIT_ROUTE);
+    test_merge_route("ROUTE: ANSWER\n\nYes, both fixes are on main.", ANSWER_ROUTE);
     test_sessions(home);
 
     char command[1100];

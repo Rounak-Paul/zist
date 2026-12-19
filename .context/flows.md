@@ -13,3 +13,7 @@
   - Claude implements Track A, then Codex implements Track B and integrates. They run one after the other, never in parallel.
   - Claude validates. A CHANGES NEEDED verdict goes back through a Loop to both tracks, up to 5 rounds.
   - Codex commits and pushes after APPROVED. Every agent has fallback on.
+- The user's installed copy `~/.zist/flows/Implementation` was rewired on 2026-12-19 for routing (backup in `~/.zist/trash/Implementation 2026-12-19 23.34.37`; the Downloads archive is older):
+  - The Planner's first line is `ROUTE: ANSWER|GIT|BUILD`. Decision "Needs changes?" (starts with `ROUTE: BUILD`) passes the plan on to the build path. Its Fail goes to "Git only?" (`ROUTE: GIT`), whose Pass reaches the Publisher through the Merge "Publish request" (with "Work + verdict"). ANSWER bypasses everything after the Planner.
+  - "Track B needed?" (contains `TRACKS: A+B`, case-sensitive) on "Plan + Track A" gates Track B. "Both reports" became a Merge, so the Validator still runs on Track A's report alone.
+  - The instruction and skill files describe the routes and the `TRACKS:` line. It needs a Zist build with Merge: older builds drop the merge nodes.

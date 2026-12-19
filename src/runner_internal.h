@@ -41,6 +41,7 @@ typedef struct Session {
     char key[ZIST_NODE_KEY_SIZE];
     Zist_Agent *agent;
     Zist_AgentConfig config;  /* Configuration of the open agent. */
+    uint32_t context_limit;   /* Compaction limit the open agent was started with. */
     SessionLane lanes[ZIST_PROVIDER_COUNT];
     bool connected, ended, limited;
     Step *step;
@@ -127,6 +128,7 @@ struct Zist_Runner {
     char *pause_reason;
     char pause_node[ZIST_NODE_KEY_SIZE];
     unsigned agent_turns;
+    uint32_t context_limit;  /* Tokens before an agent's CLI compacts its conversation; 0 leaves the CLI's own. */
     bool pausing, advance, auto_approve, loop_exhausted;
 };
 

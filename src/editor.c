@@ -101,16 +101,18 @@ static const uint64_t save_delay_ns = 400000000ULL;
 static const uint64_t settings_delay_ns = 60000000ULL;
 
 static const Zist_NodeKind toolbar_kinds[] = {
-    ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT, ZIST_NODE_DECISION, ZIST_NODE_LOOP,
+    ZIST_NODE_CHAT, ZIST_NODE_AGENT, ZIST_NODE_CONCAT, ZIST_NODE_MERGE, ZIST_NODE_DECISION, ZIST_NODE_LOOP,
 };
 static const char *const toolbar_labels[] = {
     CA_ICON_NF_COD_COMMENT "  Chat", CA_ICON_NF_COD_SPARKLE "  Agent", CA_ICON_NF_COD_COMBINE "  Concat",
+    CA_ICON_NF_COD_GIT_MERGE "  Merge",
     CA_ICON_NF_COD_GIT_COMPARE "  Decision", CA_ICON_NF_COD_SYNC "  Loop",
 };
 static const char *const toolbar_tips[] = {
     "Add the Chat node, where your messages enter the workflow",
     "Add an agent that answers its Prompt using Claude, Codex, or Cursor",
     "Join two texts, such as the user's message and a plan",
+    "Bring back together the paths a Decision split, passing on whichever arrives",
     "Send a text down Pass or Fail by a rule, or by asking you",
     "Run the nodes after it again whenever Feedback arrives, a limited number of times",
 };
@@ -1060,6 +1062,7 @@ static void apply_settings(Zist_Editor *editor)
     zist_settings_clamp(&editor->settings);
     zist_settings_save(&editor->settings);
     zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+    zist_runner_set_context_limit(editor->runner, (uint32_t)editor->settings.context_size * 1000u);
     float scale = (float)editor->settings.ui_scale / 100.0f;
     if (ca_instance_get_scale(editor->instance) != scale) ca_instance_set_scale(editor->instance, scale);
     Ca_Stylesheet *style = parse_styles(&editor->settings);
@@ -1255,7 +1258,10 @@ Zist_Editor *zist_editor_open(Ca_Instance *instance, Ca_Window *window, const ch
     zist_settings_load(&editor->settings);
     ca_instance_set_scale(instance, (float)editor->settings.ui_scale / 100.0f);
     editor->runner = zist_runner_create();
-    if (editor->runner) zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+    if (editor->runner) {
+        zist_runner_set_auto_approve(editor->runner, editor->settings.auto_approve);
+        zist_runner_set_context_limit(editor->runner, (uint32_t)editor->settings.context_size * 1000u);
+    }
     editor->style = parse_styles(&editor->settings);
     editor->sessions = editor->runner ? zist_sessions_create(NULL, editor->runner) : NULL;
     if (!editor->runner || !editor->sessions || !editor->style || !ca_node_graph_init(&editor->graph) ||
